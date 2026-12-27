@@ -102,8 +102,11 @@ const FAQ_ITEMS = [
   },
 ];
 
-function extractLinks(result) {
+function extractLinks(order) {
+  const result = order?.activationResult;
   if (!result || typeof result !== 'object') return [];
+  const src = result?.data && typeof result.data === 'object' ? { ...result, ...result.data } : result;
+
   const candidates = [
     { key: 'ios_url', label: 'Link cài đặt DNS (iOS)' },
     { key: 'mobileconfig_url', label: 'Tải hồ sơ .mobileconfig (iOS)' },
@@ -112,13 +115,43 @@ function extractLinks(result) {
     { key: 'download_url', label: 'Link tải về' },
     { key: 'url', label: 'Link kích hoạt' },
   ];
+
+  const seen = new Set();
   const found = [];
   for (const item of candidates) {
-    const val = result[item.key] || result?.data?.[item.key];
-    if (typeof val === 'string' && val.startsWith('http')) {
+    const val = src[item.key];
+    if (typeof val === 'string' && val.startsWith('http') && !seen.has(val)) {
+      seen.add(val);
       found.push({ label: item.label, url: val });
     }
   }
+
+  // Fallback nếu API trả về short_code / android_short_code
+  if (typeof src.short_code === 'string' && src.short_code) {
+    const url = `https://dnss.is-not-a.dev/${src.short_code}`;
+    if (!seen.has(url)) {
+      seen.add(url);
+      found.push({ label: 'Link ngắn cài đặt DNS (iOS)', url });
+    }
+  }
+  if (typeof src.android_short_code === 'string' && src.android_short_code) {
+    const url = `https://dnss.is-not-a.dev/${src.android_short_code}`;
+    if (!seen.has(url)) {
+      seen.add(url);
+      found.push({ label: 'Link ngắn tải Android (.apk)', url });
+    }
+  }
+
+  // Fallback quét mọi URL https trong object trả về
+  if (found.length === 0) {
+    for (const [k, v] of Object.entries(src)) {
+      if (typeof v === 'string' && v.startsWith('http') && !seen.has(v)) {
+        seen.add(v);
+        found.push({ label: `Link tải (${k})`, url: v });
+      }
+    }
+  }
+
   return found;
 }
 
@@ -255,7 +288,7 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
     }
   }
 
-  const activationLinks = order ? extractLinks(order.activationResult) : [];
+  const activationLinks = order ? extractLinks(order) : [];
   const parsedPreviewUser = parseLocketPreview(locketInput);
 
   return (
@@ -879,24 +912,34 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
                 {order.status === 'activated' && (
                   <div>
                     <div className="alert alert-success">
-                      <CheckCircle2 size={16} style={{ verticalAlign: 'text-bottom' }} /> Đã kích
-                      hoạt thành công Locket Gold cho <strong>@{order.username}</strong>!
+                      <CheckCircle2 size={16} style={{ verticalAlign: 'text-bottom' }} /> Thanh toán
+                      thành công & đã kích hoạt Locket Gold cho <strong>@{order.username}</strong>!
                     </div>
 
                     {activationLinks.length > 0 ? (
                       <div className="info-list">
                         {activationLinks.map((item, idx) => (
-                          <a
-                            key={idx}
-                            href={item.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="btn btn-gold"
-                            style={{ justifyContent: 'space-between' }}
-                          >
-                            <span>{item.label}</span>
-                            <ExternalLink size={16} />
-                          </a>
+                          <div key={idx} style={{ display: 'flex', gap: 8 }}>
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn btn-gold"
+                              style={{ flex: 1, justifyContent: 'space-between' }}
+                            >
+                              <span>{item.label}</span>
+                              <ExternalLink size={16} />
+                            </a>
+                            <button
+                              type="button"
+                              className="btn"
+                              style={{ padding: '10px 14px' }}
+                              onClick={() => copyText(`link_${idx}`, item.url)}
+                              title="Sao chép link"
+                            >
+                              {copiedKey === `link_${idx}` ? <Check size={15} /> : <Copy size={15} />}
+                            </button>
+                          </div>
                         ))}
                       </div>
                     ) : (
