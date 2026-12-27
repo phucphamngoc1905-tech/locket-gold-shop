@@ -787,8 +787,25 @@ app.post('/api/webhook/payos', async (req, res) => {
   }
 });
 
+function parseAmountFromBankText(rawText) {
+  const text = String(rawText || '');
+  // Hỗ trợ các định dạng Techcombank SMS/Zalo: "+15,000 VND", "VND +30,000", "+ 50.000 đ", "So tien GD:+100,000"
+  const patterns = [
+    /\+\s*([0-9][0-9.,]{2,})\s*(?:VND|VNĐ|Đ|D)?/i,
+    /([0-9][0-9.,]{3,})\s*(?:VND|VNĐ|Đ)/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m && m[1]) {
+      const val = Number(m[1].replace(/[.,]/g, ''));
+      if (Number.isFinite(val) && val > 0) return val;
+    }
+  }
+  return 0;
+}
+
 /**
- * Webhook tự động duyệt & nâng cấp khi nhận chuyển khoản (tương thích SePay & Casso).
+ * Webhook tự động duyệt & nâng cấp khi nhận chuyển khoản (tương thích SePay, Casso, SMS/Zalo Shortcuts & MacroDroid).
  */
 app.post('/api/webhook/bank', async (req, res) => {
   const settings = getSettings();
@@ -806,7 +823,7 @@ app.post('/api/webhook/bank', async (req, res) => {
     }
   }
 
-  // Casso gửi mảng data[], SePay gửi object phẳng
+  // Casso gửi mảng data[], SePay / Shortcuts / MacroDroid gửi object phẳng
   const txList = Array.isArray(req.body?.data) ? req.body.data : [req.body || {}];
   const results = [];
 
@@ -816,12 +833,20 @@ app.post('/api/webhook/bank', async (req, res) => {
       continue;
     }
 
-    const content = String(
-      tx.code || tx.content || tx.description || tx.transaction_content || ''
-    ).toUpperCase();
-    const amount = Number(tx.transferAmount ?? tx.amount ?? 0);
+    const rawText = String(
+      tx.text || tx.rawText || tx.code || tx.content || tx.description || tx.transaction_content || ''
+    );
+    const upperText = rawText.toUpperCase();
 
-    const match = content.match(/\bLG[A-F0-9]{6}\b/);
+    // Bỏ qua nếu là tin nhắn trừ tiền (VD: "-15,000 VND" mà không có "+")
+    if (/-\s*[0-9][0-9.,]{2,}\s*(?:VND|VNĐ|Đ)/i.test(rawText) && !/\+\s*[0-9]/.test(rawText)) {
+      results.push({ ignored: true, reason: 'Outgoing SMS/Zalo ignored' });
+      continue;
+    }
+
+    const amount = Number(tx.transferAmount ?? tx.amount ?? 0) || parseAmountFromBankText(rawText);
+
+    const match = upperText.match(/\bLG[A-F0-9]{6}\b/);
     if (!match) {
       results.push({ ignored: true, reason: 'No order code found' });
       continue;
