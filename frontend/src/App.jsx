@@ -3,17 +3,13 @@ import { Heart, LogOut, Phone, Store, User, X } from 'lucide-react';
 import Storefront from './components/Storefront';
 import AdminDashboard from './components/AdminDashboard';
 import { api, formatVnd } from './api';
+import { sendFirebasePhoneOtp, signInWithGooglePopup } from './firebase';
 
 export default function App() {
   const [page, setPage] = useState(() =>
     window.location.pathname.startsWith('/admin') ? 'admin' : 'shop'
   );
   const [shopInfo, setShopInfo] = useState({ shopName: 'Locket Gold Store', supportZalo: '' });
-  const [authConfig, setAuthConfig] = useState({
-    googleEnabled: false,
-    googleClientId: '',
-    smsEnabled: false,
-  });
 
   const [token, setToken] = useState(() => localStorage.getItem('lg_user_token') || '');
   const [user, setUser] = useState(null);
@@ -30,11 +26,10 @@ export default function App() {
   const [authSuccess, setAuthSuccess] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
-  const googleBtnRef = useRef(null);
+  const confirmationRef = useRef(null);
 
   useEffect(() => {
     api.getShopInfo().then(setShopInfo).catch(() => {});
-    api.getAuthConfig().then(setAuthConfig).catch(() => {});
 
     const onPop = () => {
       setPage(window.location.pathname.startsWith('/admin') ? 'admin' : 'shop');
@@ -62,43 +57,6 @@ export default function App() {
       });
   }, [token]);
 
-  useEffect(() => {
-    if (
-      (authModal === 'login' || authModal === 'register') &&
-      authConfig.googleEnabled &&
-      authConfig.googleClientId &&
-      window.google?.accounts?.id &&
-      googleBtnRef.current
-    ) {
-      googleBtnRef.current.innerHTML = '';
-      window.google.accounts.id.initialize({
-        client_id: authConfig.googleClientId,
-        callback: async (response) => {
-          setAuthError('');
-          setAuthBusy(true);
-          try {
-            const data = await api.googleLogin(response.credential);
-            localStorage.setItem('lg_user_token', data.token);
-            setToken(data.token);
-            setUser(data.user);
-            setAuthModal('');
-          } catch (err) {
-            setAuthError(err.message);
-          } finally {
-            setAuthBusy(false);
-          }
-        },
-      });
-      window.google.accounts.id.renderButton(googleBtnRef.current, {
-        theme: 'filled_black',
-        size: 'large',
-        width: 380,
-        shape: 'pill',
-        text: 'continue_with',
-      });
-    }
-  }, [authModal, authConfig.googleEnabled, authConfig.googleClientId]);
-
   function navigate(target) {
     const path = target === 'admin' ? '/admin' : '/';
     window.history.pushState({}, '', path);
@@ -110,6 +68,7 @@ export default function App() {
     setAuthSuccess('');
     setOtpSent(false);
     setOtpInput('');
+    confirmationRef.current = null;
     setAuthModal(mode);
   }
 
@@ -119,6 +78,24 @@ export default function App() {
     setUser(null);
     setMyOrders([]);
     setAuthModal('');
+  }
+
+  async function handleGoogleLogin() {
+    setAuthError('');
+    setAuthSuccess('');
+    setAuthBusy(true);
+    try {
+      const idToken = await signInWithGooglePopup();
+      const data = await api.firebaseLogin(idToken);
+      localStorage.setItem('lg_user_token', data.token);
+      setToken(data.token);
+      setUser(data.user);
+      setAuthModal('');
+    } catch (err) {
+      setAuthError(err.message || 'Đăng nhập Google không thành công.');
+    } finally {
+      setAuthBusy(false);
+    }
   }
 
   async function handleAuthSubmit(e) {
@@ -151,11 +128,12 @@ export default function App() {
     setAuthSuccess('');
     setAuthBusy(true);
     try {
-      const data = await api.sendPhoneOtp(phoneInput);
+      const confirmation = await sendFirebasePhoneOtp(phoneInput, 'recaptcha-container');
+      confirmationRef.current = confirmation;
       setOtpSent(true);
-      setAuthSuccess(data.message || 'Đã gửi mã OTP!');
+      setAuthSuccess('Đã gửi mã OTP 6 số về số điện thoại của bạn!');
     } catch (err) {
-      setAuthError(err.message);
+      setAuthError(err.message || 'Không gửi được mã OTP. Vui lòng kiểm tra SĐT và thử lại.');
     } finally {
       setAuthBusy(false);
     }
@@ -163,15 +141,17 @@ export default function App() {
 
   async function handleVerifyOtp(e) {
     e.preventDefault();
+    if (!confirmationRef.current) {
+      setAuthError('Vui lòng bấm Gửi OTP trước.');
+      return;
+    }
     setAuthError('');
     setAuthSuccess('');
     setAuthBusy(true);
     try {
-      const data = await api.verifyPhoneOtp({
-        phone: phoneInput,
-        otp: otpInput,
-        name: nameInput,
-      });
+      const cred = await confirmationRef.current.confirm(otpInput.trim());
+      const idToken = await cred.user.getIdToken();
+      const data = await api.firebaseLogin(idToken, nameInput);
       localStorage.setItem('lg_user_token', data.token);
       setToken(data.token);
       setUser(data.user);
@@ -180,7 +160,7 @@ export default function App() {
       setOtpInput('');
       setNameInput('');
     } catch (err) {
-      setAuthError(err.message);
+      setAuthError(err.message || 'Mã OTP không đúng hoặc đã hết hạn.');
     } finally {
       setAuthBusy(false);
     }
@@ -319,31 +299,37 @@ export default function App() {
 
             {(authModal === 'login' || authModal === 'register') && (
               <>
-                <div style={{ marginBottom: 12 }}>
-                  {authConfig.googleEnabled ? (
-                    <div ref={googleBtnRef} style={{ display: 'flex', justifyContent: 'center' }} />
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ width: '100%' }}
-                      onClick={() =>
-                        setAuthError(
-                          'Chưa cấu hình Google Client ID (vào /admin -> Cài đặt VietQR để dán Google Client ID).'
-                        )
-                      }
-                    >
-                      <span style={{ fontWeight: 800 }}>G</span> Đăng nhập bằng Google
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ width: '100%', marginBottom: 12 }}
+                  disabled={authBusy}
+                  onClick={handleGoogleLogin}
+                >
+                  <span
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: '50%',
+                      background: '#fff',
+                      color: '#111',
+                      display: 'inline-grid',
+                      placeItems: 'center',
+                      fontWeight: 800,
+                      fontSize: 12,
+                    }}
+                  >
+                    G
+                  </span>
+                  Đăng nhập bằng Google
+                </button>
 
                 <div
                   style={{
                     textAlign: 'center',
                     fontSize: 12,
                     color: 'var(--muted)',
-                    margin: '10px 0 12px',
+                    margin: '8px 0 12px',
                   }}
                 >
                   hoặc bằng Email / SĐT & mật khẩu
@@ -434,6 +420,11 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                <div
+                  id="recaptcha-container"
+                  style={{ marginBottom: 12, display: 'flex', justifyContent: 'center' }}
+                />
 
                 {otpSent && (
                   <>

@@ -34,6 +34,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ idToken }),
     }),
+  firebaseLogin: (idToken, name = '') =>
+    request('/api/auth/firebase', {
+      method: 'POST',
+      body: JSON.stringify({ idToken, name }),
+    }),
   sendPhoneOtp: (phone) =>
     request('/api/auth/phone/send-otp', {
       method: 'POST',

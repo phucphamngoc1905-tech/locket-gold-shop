@@ -15,6 +15,8 @@ export const config = {
   },
   webhookSecret: process.env.WEBHOOK_SECRET || '',
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+  firebaseApiKey:
+    process.env.FIREBASE_API_KEY || 'AIzaSyDPy8KNhV9JvgaTXu_A-rf4VYSHHdqFHN0',
   esms: {
     apiKey: process.env.ESMS_API_KEY || '',
     secretKey: process.env.ESMS_SECRET_KEY || '',

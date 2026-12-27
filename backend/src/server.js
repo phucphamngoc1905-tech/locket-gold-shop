@@ -167,10 +167,76 @@ app.get('/api/auth/config', (_req, res) => {
   const googleClientId = settings.googleClientId || config.googleClientId || '';
   const smsEnabled = Boolean(config.esms.apiKey && config.esms.secretKey);
   res.json({
+    firebaseEnabled: Boolean(config.firebaseApiKey),
     googleEnabled: Boolean(googleClientId),
     googleClientId,
     smsEnabled,
   });
+});
+
+app.post('/api/auth/firebase', async (req, res) => {
+  const { idToken, name = '' } = req.body || {};
+  if (!idToken) {
+    return res.status(400).json({ error: 'Thiếu Firebase ID token.' });
+  }
+
+  try {
+    const lookupRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(config.firebaseApiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    const data = await lookupRes.json().catch(() => ({}));
+    const fbUser = data?.users?.[0];
+    if (!lookupRes.ok || !fbUser) {
+      return res.status(401).json({ error: 'Xác thực Firebase thất bại hoặc token hết hạn.' });
+    }
+
+    const identifier = (
+      fbUser.email ||
+      (fbUser.phoneNumber ? normalizePhone(fbUser.phoneNumber) : '') ||
+      fbUser.localId
+    )
+      .trim()
+      .toLowerCase();
+
+    const displayName =
+      String(name || '').trim() ||
+      fbUser.displayName ||
+      (fbUser.email ? fbUser.email.split('@')[0] : `Khách ${identifier.slice(-4)}`);
+
+    let user = findUserByIdentifier(identifier);
+    if (!user) {
+      user = createUser({
+        id: `usr_${crypto.randomBytes(6).toString('hex')}`,
+        name: displayName,
+        identifier,
+        provider: fbUser.phoneNumber ? 'firebase_phone' : 'firebase_google',
+        firebaseUid: fbUser.localId,
+        phoneVerified: Boolean(fbUser.phoneNumber),
+        passwordHash: '',
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    const token = signUserToken(user);
+    return res.json({
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        identifier: user.identifier,
+        provider: user.provider,
+        phoneVerified: Boolean(user.phoneVerified),
+      },
+    });
+  } catch {
+    return res.status(502).json({ error: 'Không thể kết nối máy chủ xác thực Firebase.' });
+  }
 });
 
 app.post('/api/auth/google', async (req, res) => {
