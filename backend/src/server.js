@@ -25,16 +25,6 @@ import {
   normalizeLocketUsername,
 } from './ctvClient.js';
 import { createPayosPaymentLink, verifyPayosWebhookSignature } from './payos.js';
-import {
-  answerCallbackQuery,
-  deriveTelegramSecret,
-  editMessageText,
-  formatApproveRequestHtml,
-  formatOrderInfoHtml,
-  formatPaymentConfirmHtml,
-  registerTelegramWebhook,
-  sendTelegramMessage,
-} from './telegram.js';
 
 const app = express();
 
@@ -645,26 +635,6 @@ app.post('/api/orders', async (req, res) => {
 
   createOrder(order);
 
-  // Gửi thông tin đơn mới sang Nhóm Telegram 1 (Nhận thông tin) & Nhóm 3 (Duyệt nâng cấp)
-  const tg = getTelegramConfig();
-  if (tg.botToken) {
-    if (tg.orderChatId) {
-      sendTelegramMessage(tg.botToken, tg.orderChatId, formatOrderInfoHtml(order)).catch(() => {});
-    }
-    if (pkg.price > 0 && tg.approveChatId) {
-      sendTelegramMessage(tg.botToken, tg.approveChatId, formatApproveRequestHtml(order), {
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: '✅ Duyệt & Kích hoạt', callback_data: `approve:${order.orderCode}` },
-              { text: '❌ Hủy đơn', callback_data: `reject:${order.orderCode}` },
-            ],
-          ],
-        },
-      }).catch(() => {});
-    }
-  }
-
   // Gói dùng thử 0đ (không có chuyển khoản): tự động kích hoạt ngay (tối đa 1 lần/tài khoản)
   if (pkg.price === 0) {
     const alreadyTried = getOrders().some(
@@ -738,16 +708,6 @@ app.get('/api/admin/orders', requireAdmin, (req, res) => {
   return res.json({ orders, summary });
 });
 
-function getTelegramConfig() {
-  const settings = getSettings();
-  return {
-    botToken: settings.telegramBotToken || config.telegram.botToken || '',
-    orderChatId: settings.telegramOrderChatId || config.telegram.orderChatId || '',
-    paymentChatId: settings.telegramPaymentChatId || config.telegram.paymentChatId || '',
-    approveChatId: settings.telegramApproveChatId || config.telegram.approveChatId || '',
-  };
-}
-
 async function processOrderActivation(order, adminNote = '') {
   if (order.status === 'activated') {
     return order;
@@ -769,23 +729,12 @@ async function processOrderActivation(order, adminNote = '') {
       note: combinedNote,
     });
 
-    const updated = updateOrder(order.orderCode, {
+    return updateOrder(order.orderCode, {
       status: 'activated',
       activationResult: result,
       activationError: null,
       activatedAt: new Date().toISOString(),
     });
-
-    const tg = getTelegramConfig();
-    if (tg.botToken && tg.paymentChatId) {
-      sendTelegramMessage(
-        tg.botToken,
-        tg.paymentChatId,
-        formatPaymentConfirmHtml(updated, adminNote || 'Đã duyệt kích hoạt')
-      ).catch(() => {});
-    }
-
-    return updated;
   } catch (err) {
     updateOrder(order.orderCode, {
       status: 'failed',
@@ -861,7 +810,7 @@ app.get('/api/admin/settings', requireAdmin, (_req, res) => {
   res.json({ settings: getSettings() });
 });
 
-app.put('/api/admin/settings', requireAdmin, async (req, res) => {
+app.put('/api/admin/settings', requireAdmin, (req, res) => {
   const {
     shopName,
     bankId,
@@ -873,10 +822,6 @@ app.put('/api/admin/settings', requireAdmin, async (req, res) => {
     payosClientId,
     payosApiKey,
     payosChecksumKey,
-    telegramBotToken,
-    telegramOrderChatId,
-    telegramPaymentChatId,
-    telegramApproveChatId,
   } = req.body || {};
   const settings = saveSettings({
     ...(shopName !== undefined ? { shopName: String(shopName).trim() } : {}),
@@ -891,142 +836,8 @@ app.put('/api/admin/settings', requireAdmin, async (req, res) => {
     ...(payosClientId !== undefined ? { payosClientId: String(payosClientId).trim() } : {}),
     ...(payosApiKey !== undefined ? { payosApiKey: String(payosApiKey).trim() } : {}),
     ...(payosChecksumKey !== undefined ? { payosChecksumKey: String(payosChecksumKey).trim() } : {}),
-    ...(telegramBotToken !== undefined ? { telegramBotToken: String(telegramBotToken).trim() } : {}),
-    ...(telegramOrderChatId !== undefined
-      ? { telegramOrderChatId: String(telegramOrderChatId).trim() }
-      : {}),
-    ...(telegramPaymentChatId !== undefined
-      ? { telegramPaymentChatId: String(telegramPaymentChatId).trim() }
-      : {}),
-    ...(telegramApproveChatId !== undefined
-      ? { telegramApproveChatId: String(telegramApproveChatId).trim() }
-      : {}),
   });
-
-  let telegramWebhookStatus = '';
-  const activeToken = settings.telegramBotToken || config.telegram.botToken;
-  if (activeToken) {
-    try {
-      const origin = `${req.protocol}://${req.get('host')}`;
-      if (origin.startsWith('https://')) {
-        await registerTelegramWebhook(
-          activeToken,
-          `${origin}/api/webhook/telegram`,
-          deriveTelegramSecret(activeToken)
-        );
-        telegramWebhookStatus = 'registered';
-      }
-    } catch (err) {
-      telegramWebhookStatus = err.message;
-    }
-  }
-
-  return res.json({ settings, telegramWebhookStatus });
-});
-
-app.post('/api/admin/telegram/test', requireAdmin, async (_req, res) => {
-  const tg = getTelegramConfig();
-  if (!tg.botToken) {
-    return res.status(400).json({ error: 'Vui lòng nhập Telegram Bot Token và Lưu cấu hình trước.' });
-  }
-  const results = {};
-  for (const [label, chatId, msg] of [
-    ['order', tg.orderChatId, '🛒 [TEST] Nhóm 1: Nhận thông tin đơn mới đã kết nối!'],
-    ['payment', tg.paymentChatId, '💰 [TEST] Nhóm 2: Nhận xác nhận tiền về đã kết nối!'],
-    ['approve', tg.approveChatId, '⚡ [TEST] Nhóm 3: Duyệt nâng cấp đã kết nối!'],
-  ]) {
-    if (!chatId) {
-      results[label] = 'skipped (chưa nhập Chat ID)';
-      continue;
-    }
-    try {
-      await sendTelegramMessage(tg.botToken, chatId, msg);
-      results[label] = 'ok';
-    } catch (err) {
-      results[label] = `error: ${err.message}`;
-    }
-  }
-  return res.json({ ok: true, results });
-});
-
-/**
- * Webhook xử lý nút bấm Duyệt / Hủy trong Nhóm Telegram 3 (Duyệt nâng cấp).
- */
-app.post('/api/webhook/telegram', async (req, res) => {
-  const tg = getTelegramConfig();
-  if (!tg.botToken) {
-    return res.json({ ok: true });
-  }
-
-  const secretHeader = req.headers['x-telegram-bot-api-secret-token'];
-  if (secretHeader && !safeEqual(secretHeader, deriveTelegramSecret(tg.botToken))) {
-    return res.status(401).json({ error: 'Invalid Telegram secret token' });
-  }
-
-  const cb = req.body?.callback_query;
-  if (!cb) {
-    return res.json({ ok: true });
-  }
-
-  const chatId = String(cb.message?.chat?.id || '');
-  if (tg.approveChatId && chatId !== String(tg.approveChatId).trim()) {
-    await answerCallbackQuery(tg.botToken, cb.id, 'Nhóm này không có quyền duyệt đơn.').catch(
-      () => {}
-    );
-    return res.json({ ok: true });
-  }
-
-  const [action, orderCode] = String(cb.data || '').split(':');
-  const order = findOrderByCode(orderCode);
-  if (!order) {
-    await answerCallbackQuery(tg.botToken, cb.id, 'Không tìm thấy đơn hàng.').catch(() => {});
-    return res.json({ ok: true });
-  }
-
-  const actor = cb.from?.username ? `@${cb.from.username}` : cb.from?.first_name || 'Admin';
-
-  if (action === 'approve') {
-    if (order.status === 'activated') {
-      await answerCallbackQuery(tg.botToken, cb.id, 'Đơn này đã được kích hoạt trước đó.').catch(
-        () => {}
-      );
-      return res.json({ ok: true });
-    }
-    try {
-      const updated = await processOrderActivation(order, `Duyệt qua Telegram (${actor})`);
-      await answerCallbackQuery(tg.botToken, cb.id, `Đã kích hoạt #${order.orderCode}!`).catch(
-        () => {}
-      );
-      await editMessageText(
-        tg.botToken,
-        chatId,
-        cb.message.message_id,
-        `✅ <b>ĐÃ DUYỆT & KÍCH HOẠT #${updated.orderCode}</b>\n👤 Locket: @${updated.username}\n📦 Gói: ${updated.packageName}\n👮 Duyệt bởi: ${actor}`
-      ).catch(() => {});
-    } catch (err) {
-      await answerCallbackQuery(tg.botToken, cb.id, `Lỗi: ${err.message}`).catch(() => {});
-    }
-  } else if (action === 'reject') {
-    if (order.status === 'activated') {
-      await answerCallbackQuery(tg.botToken, cb.id, 'Đơn đã kích hoạt, không thể hủy.').catch(
-        () => {}
-      );
-      return res.json({ ok: true });
-    }
-    updateOrder(order.orderCode, {
-      status: 'cancelled',
-      activationError: `Đã hủy qua Telegram (${actor})`,
-    });
-    await answerCallbackQuery(tg.botToken, cb.id, `Đã hủy #${order.orderCode}`).catch(() => {});
-    await editMessageText(
-      tg.botToken,
-      chatId,
-      cb.message.message_id,
-      `❌ <b>ĐÃ HỦY ĐƠN #${order.orderCode}</b>\n👤 Locket: @${order.username}\n👮 Hủy bởi: ${actor}`
-    ).catch(() => {});
-  }
-
-  return res.json({ ok: true });
+  return res.json({ settings });
 });
 
 /**

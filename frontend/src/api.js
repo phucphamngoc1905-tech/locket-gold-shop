@@ -104,11 +104,6 @@ export const api = {
       headers: { 'x-admin-password': password },
       body: JSON.stringify(payload),
     }),
-  adminTestTelegram: (password) =>
-    request('/api/admin/telegram/test', {
-      method: 'POST',
-      headers: { 'x-admin-password': password },
-    }),
 };
 
 export function formatVnd(amount) {

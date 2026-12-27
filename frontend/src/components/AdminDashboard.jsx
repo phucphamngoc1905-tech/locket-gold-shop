@@ -121,24 +121,8 @@ export default function AdminDashboard() {
     e.preventDefault();
     setMessage({ type: '', text: '' });
     try {
-      const data = await api.adminUpdateSettings(password, settings);
-      const whNote = data.telegramWebhookStatus
-        ? ` (Telegram Webhook: ${data.telegramWebhookStatus})`
-        : '';
-      setMessage({ type: 'success', text: `Đã lưu cấu hình VietQR & Bot${whNote}.` });
-    } catch (err) {
-      setMessage({ type: 'error', text: err.message });
-    }
-  }
-
-  async function testTelegramGroups() {
-    setMessage({ type: '', text: '' });
-    try {
-      const data = await api.adminTestTelegram(password);
-      setMessage({
-        type: 'success',
-        text: `Kết quả gửi thử Telegram: ${JSON.stringify(data.results)}`,
-      });
+      await api.adminUpdateSettings(password, settings);
+      setMessage({ type: 'success', text: 'Đã lưu cấu hình VietQR & SePay.' });
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
     }
@@ -553,49 +537,36 @@ export default function AdminDashboard() {
             </div>
           </div>
           <div className="field">
-            <label>Telegram Bot Token (từ @BotFather)</label>
+            <label>Webhook Secret (SePay API Key)</label>
             <input
               className="input mono"
-              placeholder="123456789:AAH..."
-              value={settings.telegramBotToken || ''}
-              onChange={(e) => setSettings({ ...settings, telegramBotToken: e.target.value })}
+              placeholder="Nhập API Key từ my.sepay.vn (tùy chọn)..."
+              value={settings.webhookSecret || ''}
+              onChange={(e) => setSettings({ ...settings, webhookSecret: e.target.value })}
             />
           </div>
-          <div className="field">
-            <label>Nhóm 1 — Chat ID Nhận thông tin đơn mới</label>
-            <input
-              className="input mono"
-              placeholder="-100..."
-              value={settings.telegramOrderChatId || ''}
-              onChange={(e) => setSettings({ ...settings, telegramOrderChatId: e.target.value })}
-            />
+          <div
+            className="alert"
+            style={{
+              background: 'var(--bg-soft)',
+              border: '1px solid var(--border)',
+              color: 'var(--muted)',
+              fontSize: 12.5,
+            }}
+          >
+            <strong style={{ color: 'var(--text)' }}>Webhook SePay (Tự động nâng cấp khi tiền về):</strong>
+            <div className="mono" style={{ marginTop: 6, color: 'var(--gold-strong)', wordBreak: 'break-all' }}>
+              {window.location.origin}/api/webhook/bank
+            </div>
+            <div style={{ marginTop: 6 }}>
+              Dán URL này vào mục Webhooks trên <strong>my.sepay.vn</strong> (Kiểu chứng thực:
+              Không cần hoặc API Key trùng với Webhook Secret ở trên). Khi khách chuyển khoản đúng
+              mã <code>LGxxxxxx</code> và đủ tiền, hệ thống sẽ tự động nâng cấp Locket Gold ngay.
+            </div>
           </div>
-          <div className="field">
-            <label>Nhóm 2 — Chat ID Nhận xác nhận tiền về</label>
-            <input
-              className="input mono"
-              placeholder="-100..."
-              value={settings.telegramPaymentChatId || ''}
-              onChange={(e) => setSettings({ ...settings, telegramPaymentChatId: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Nhóm 3 — Chat ID Duyệt nâng cấp (có nút Duyệt / Hủy)</label>
-            <input
-              className="input mono"
-              placeholder="-100..."
-              value={settings.telegramApproveChatId || ''}
-              onChange={(e) => setSettings({ ...settings, telegramApproveChatId: e.target.value })}
-            />
-          </div>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button type="submit" className="btn btn-gold">
-              <Save size={15} /> Lưu cấu hình
-            </button>
-            <button type="button" className="btn" onClick={testTelegramGroups}>
-              Gửi tin nhắn thử 3 nhóm Telegram
-            </button>
-          </div>
+          <button type="submit" className="btn btn-gold">
+            <Save size={15} /> Lưu cấu hình
+          </button>
         </form>
       )}
     </div>

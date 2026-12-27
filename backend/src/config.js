@@ -22,12 +22,6 @@ export const config = {
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',
   firebaseApiKey:
     process.env.FIREBASE_API_KEY || 'AIzaSyDPy8KNhV9JvgaTXu_A-rf4VYSHHdqFHN0',
-  telegram: {
-    botToken: process.env.TELEGRAM_BOT_TOKEN || '',
-    orderChatId: process.env.TELEGRAM_ORDER_CHAT_ID || '',
-    paymentChatId: process.env.TELEGRAM_PAYMENT_CHAT_ID || '',
-    approveChatId: process.env.TELEGRAM_APPROVE_CHAT_ID || '',
-  },
   esms: {
     apiKey: process.env.ESMS_API_KEY || '',
     secretKey: process.env.ESMS_SECRET_KEY || '',
