@@ -122,6 +122,20 @@ function extractLinks(result) {
   return found;
 }
 
+function parseLocketPreview(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.includes('locket.cam')) {
+    try {
+      const url = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+      return (url.pathname.split('/').filter(Boolean)[0] || '').replace(/^@/, '');
+    } catch {
+      // ignore
+    }
+  }
+  return s.replace(/^@/, '').split(/[/?#\s]/)[0];
+}
+
 export default function Storefront({ authToken = '', authUser = null, onRequireAuth }) {
   const [packages, setPackages] = useState([]);
   const [selectedId, setSelectedId] = useState('3_month');
@@ -242,74 +256,110 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
   }
 
   const activationLinks = order ? extractLinks(order.activationResult) : [];
+  const parsedPreviewUser = parseLocketPreview(locketInput);
 
   return (
     <div className="container">
-      {/* Hero */}
-      <section className="hero">
-        <div className="eyebrow-pill">
-          <Crown size={14} /> Nâng cấp Locket Gold cho iOS & Android · Chỉ từ 15.000 ₫
-        </div>
-        <h1>
-          Mở khóa trọn bộ <span style={{ color: 'var(--gold-strong)' }}>Locket Gold</span> ngay trên
-          màn hình chính
-        </h1>
-        <p className="hero-sub">
-          Mở khóa 46+ mẫu Caption, 43 khung Photobooth, 52 khung Widget, 18 màu Film DazzCam & Vương
-          miện Gold. Hỗ trợ cài đặt Safari trong 30 giây (iOS) kèm tùy chọn cấu hình thêm các app
-          MITM cao cấp.
-        </p>
+      {/* Asymmetric Hero with live iPhone Locket Widget */}
+      <section className="hero-split">
+        <div>
+          <div className="hero-badge">
+            <Crown size={14} /> Locket Gold cho iOS & Android — Chỉ từ 15.000 ₫
+          </div>
+          <h1>Mở khóa trọn bộ Locket Gold ngay trên màn hình chính</h1>
+          <p className="hero-sub">
+            46+ mẫu Caption động, 43 khung Photobooth, 52 khung Widget, 18 màu Film DazzCam và
+            Vương miện Gold. Cài đặt qua Safari trong 30 giây cho iOS kèm tùy chọn cấu hình thêm
+            các app MITM cao cấp.
+          </p>
 
-        <div className="hero-ctas">
-          <a href="#order" className="btn btn-gold" style={{ padding: '12px 22px', fontSize: 14.5 }}>
-            <Sparkles size={16} /> Mở khóa Locket Gold ngay
-          </a>
-          <a href="#features" className="btn" style={{ padding: '12px 22px', fontSize: 14.5 }}>
-            Thử khung & caption trực tiếp
-          </a>
+          <div className="hero-ctas">
+            <a
+              href="#order"
+              className="btn btn-gold"
+              style={{ padding: '12px 22px', fontSize: 14.5 }}
+            >
+              <Sparkles size={16} /> Chọn gói Locket Gold
+            </a>
+            <a href="#features" className="btn" style={{ padding: '12px 22px', fontSize: 14.5 }}>
+              Thử khung & caption
+            </a>
+          </div>
+
+          <div className="trust-strip">
+            <span className="trust-item">
+              <Check size={15} color="#f5c451" /> Không cần mật khẩu Locket
+            </span>
+            <span className="trust-item">
+              <Check size={15} color="#f5c451" /> Không chạy VPN hao pin
+            </span>
+            <span className="trust-item">
+              <Check size={15} color="#f5c451" /> Mã chuyển khoản riêng từng đơn
+            </span>
+          </div>
+
+          <form onSubmit={handleLookup} className="lookup-form">
+            <input
+              className="input"
+              placeholder="Tra cứu mã đơn đã đặt (VD: LG1A2B3C)..."
+              value={lookupCode}
+              onChange={(e) => setLookupCode(e.target.value)}
+            />
+            <button type="submit" className="btn">
+              <Search size={15} /> Tra cứu
+            </button>
+          </form>
         </div>
 
-        <div className="trust-strip">
-          <span className="trust-item">
-            <Check size={15} color="#f5c451" /> Không cần mật khẩu Locket
-          </span>
-          <span className="trust-item">
-            <Check size={15} color="#f5c451" /> Không chạy VPN ngầm hao pin
-          </span>
-          <span className="trust-item">
-            <Check size={15} color="#f5c451" /> Mã chuyển khoản VietQR riêng từng đơn
-          </span>
-        </div>
+        <div className="iphone-frame">
+          <div className="iphone-statusbar mono">
+            <span>22:14</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <Wifi size={12} /> 5G · 98%
+            </span>
+          </div>
+          <div className="locket-widget" style={{ background: currentPreset.bg }}>
+            <div className="widget-top">
+              <span className="widget-user">
+                <Crown size={13} color="#ffd266" /> @{parsedPreviewUser || 'minhanh'}
+              </span>
+              <span className="widget-user">
+                <Heart size={12} color="#ffd266" fill="#ffd266" /> Gold
+              </span>
+            </div>
 
-        <form
-          onSubmit={handleLookup}
-          style={{
-            marginTop: 22,
-            display: 'inline-flex',
-            gap: 8,
-            maxWidth: 420,
-            width: '100%',
-          }}
-        >
-          <input
-            className="input"
-            placeholder="Tra cứu mã đơn đã đặt (VD: LG1A2B3C)..."
-            value={lookupCode}
-            onChange={(e) => setLookupCode(e.target.value)}
-          />
-          <button type="submit" className="btn">
-            <Search size={15} /> Tra cứu
-          </button>
-        </form>
+            {activeTab === 'photobooth' ? (
+              <div className="photobooth-grid">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="photobooth-cell">
+                    <Camera size={20} />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div
+                style={{
+                  alignSelf: 'center',
+                  opacity: 0.28,
+                  display: 'grid',
+                  placeItems: 'center',
+                }}
+              >
+                <Camera size={54} />
+              </div>
+            )}
+
+            <div className="widget-caption">{currentPreset.caption}</div>
+          </div>
+        </div>
       </section>
 
       {/* #features Interactive Playground + 2x2 Bento */}
       <section id="features" className="section-block">
         <div className="section-head">
-          <div className="eyebrow-pill">Trải nghiệm mẫu thật trực tiếp</div>
-          <h2>Chạm thử Khung Widget, Caption động & Photobooth</h2>
+          <h2>Trải nghiệm Khung Widget, Caption động & Photobooth</h2>
           <p>
-            Xem trước giao diện Locket Gold thực tế ngay trên màn hình iPhone trước khi kích hoạt.
+            Chọn từng nhóm tính năng bên dưới để xem trước giao diện hiển thị trên màn hình chính.
           </p>
         </div>
 
@@ -360,22 +410,32 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
             <div className="locket-widget" style={{ background: currentPreset.bg }}>
               <div className="widget-top">
                 <span className="widget-user">
-                  <Crown size={13} color="#ffd266" /> @minhanh
+                  <Crown size={13} color="#ffd266" /> @{parsedPreviewUser || 'minhanh'}
                 </span>
                 <span className="widget-user">
                   <Heart size={12} color="#ffd266" fill="#ffd266" /> Gold
                 </span>
               </div>
-              <div
-                style={{
-                  alignSelf: 'center',
-                  opacity: 0.28,
-                  display: 'grid',
-                  placeItems: 'center',
-                }}
-              >
-                <Camera size={54} />
-              </div>
+              {activeTab === 'photobooth' ? (
+                <div className="photobooth-grid">
+                  {[1, 2, 3, 4].map((n) => (
+                    <div key={n} className="photobooth-cell">
+                      <Camera size={20} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    alignSelf: 'center',
+                    opacity: 0.28,
+                    display: 'grid',
+                    placeItems: 'center',
+                  }}
+                >
+                  <Camera size={54} />
+                </div>
+              )}
               <div className="widget-caption">{currentPreset.caption}</div>
             </div>
           </div>
@@ -383,20 +443,14 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
 
         <div className="bento-grid">
           <div className="card bento-card">
-            <span className="eyebrow-pill" style={{ marginBottom: 4 }}>
-              18 Màu Film & 86+ Bộ Lọc
-            </span>
-            <h3>Chụp trực tiếp trên camera Locket · Tỉ lệ 1:1</h3>
+            <h3>18 Màu Film Cổ Điển & 86+ Bộ Lọc Sắc Thái</h3>
             <p>
-              Hỗ trợ các tone màu film cổ điển CC Kodak Gold, FQS R Fuji, Tây Trong Trẻo, Hồng
-              Hoàng Hôn sẵn sàng ngay trong app.
+              Chụp trực tiếp trên camera Locket với các tone màu film CC Kodak Gold, FQS R Fuji,
+              Tây Trong Trẻo, Hồng Hoàng Hôn mà không cần app chỉnh sửa.
             </p>
           </div>
           <div className="card bento-card">
-            <span className="eyebrow-pill" style={{ marginBottom: 4 }}>
-              Vương miện Gold & 35 Icon App
-            </span>
-            <h3>Huy hiệu VIP & Không quảng cáo</h3>
+            <h3>Huy hiệu Vương miện Gold & 35 Icon App</h3>
             <p>
               Mở khóa huy hiệu vương miện Locket Gold, bộ sưu tập icon Pastel 3D / Gold on Black và
               loại bỏ hoàn toàn giới hạn AI.
@@ -413,10 +467,7 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
             </p>
           </div>
           <div className="card bento-card">
-            <span className="eyebrow-pill" style={{ marginBottom: 4 }}>
-              Tùy biến đa ứng dụng MITM (iOS)
-            </span>
-            <h3>Kích hoạt kèm YouTube, Spotify, Wink VIP...</h3>
+            <h3>Kích hoạt kèm YouTube, Spotify, Wink VIP (iOS)</h3>
             <p>
               Khi nâng cấp cho iOS, bạn có thể chọn thêm tới 9 ứng dụng cấu hình MITM trong cùng 1
               hồ sơ DNS hoàn toàn miễn phí.
@@ -428,41 +479,30 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
       {/* #setup 3-Step Guide */}
       <section id="setup" className="section-block">
         <div className="section-head">
-          <div className="eyebrow-pill">Hướng dẫn cài đặt</div>
-          <h2>Kích hoạt trực tiếp trong 3 bước đơn giản</h2>
+          <h2>Kích hoạt trực tiếp trong 3 bước</h2>
+          <p>Quy trình rõ ràng, đối soát nhanh bằng mã chuyển khoản riêng.</p>
         </div>
 
         <div className="steps-grid">
           <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="eyebrow-pill" style={{ margin: 0 }}>
-                Bước 01
-              </span>
-              <span className="status-green">Tức thì</span>
-            </div>
+            <div className="step-num">Bước 1</div>
+            <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Đăng nhập & Chọn gói</h3>
             <div className="step-mini">
               <div className="mono" style={{ color: 'var(--gold-strong)', fontWeight: 600 }}>
-                Mã đơn riêng: LGxxxxxx
+                Google / Email / SĐT OTP
               </div>
               <div style={{ color: 'var(--muted)', marginTop: 4 }}>
-                Quét VietQR tự động điền số tiền & nội dung CK
+                Đảm bảo lưu lịch sử đơn hàng & bảo hành
               </div>
             </div>
-            <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Chọn gói & Quét mã VietQR</h3>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13.5 }}>
-              Mỗi đơn có mã chuyển khoản riêng giúp đối soát chính xác tuyệt đối.
+              Chọn gói 3 tháng, 6 tháng, 1 năm, vĩnh viễn hoặc gói dùng thử miễn phí.
             </p>
           </div>
 
           <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="eyebrow-pill" style={{ margin: 0 }}>
-                Bước 02
-              </span>
-              <span className="mono" style={{ fontSize: 12, color: 'var(--muted)' }}>
-                iOS / Android
-              </span>
-            </div>
+            <div className="step-num">Bước 2</div>
+            <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Nhập Username & App MITM</h3>
             <div className="step-mini">
               <div className="mono" style={{ color: '#e5e5e5' }}>
                 locket.cam/username
@@ -471,26 +511,18 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
                 + Chọn ứng dụng MITM (nếu dùng iOS)
               </div>
             </div>
-            <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Nhập Username Locket</h3>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13.5 }}>
-              Không cần mật khẩu. Chọn hệ điều hành iOS hoặc Android (.apk).
+              Không cần mật khẩu. Quét mã VietQR kèm mã chuyển khoản riêng cho từng đơn.
             </p>
           </div>
 
           <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="eyebrow-pill" style={{ margin: 0 }}>
-                Bước 03
-              </span>
-              <span className="mono" style={{ fontSize: 12, color: 'var(--muted)' }}>
-                30 giây
-              </span>
-            </div>
+            <div className="step-num">Bước 3</div>
+            <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Cài đặt & Sử dụng ngay</h3>
             <div className="step-mini">
               <div style={{ color: '#e5e5e5' }}>Cài đặt → VPN & Quản lý thiết bị</div>
               <div style={{ color: '#4ade80', marginTop: 4 }}>DNS: Locket Gold · Đã bật</div>
             </div>
-            <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Cài đặt & Sử dụng ngay</h3>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13.5 }}>
               Nhận link tải hồ sơ .mobileconfig (iOS) hoặc file .apk (Android) ngay trên màn hình.
             </p>
@@ -501,11 +533,10 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
       {/* #order Packages & Form */}
       <section id="order" className="section-block">
         <div className="section-head">
-          <div className="eyebrow-pill">Bảng giá & Đặt hàng</div>
-          <h2>Thanh toán một lần, tiết kiệm hơn 90% chi phí</h2>
+          <h2>Bảng giá & Đặt hàng Locket Gold</h2>
           <p>
-            So với giá App Store (~99.000 ₫/tháng), nâng cấp qua hệ thống chỉ từ 15.000 ₫ cho 3
-            tháng sử dụng ổn định.
+            Thanh toán một lần, tiết kiệm hơn 90% so với giá App Store. Chọn gói bên trái để bắt
+            đầu.
           </p>
         </div>
 
@@ -612,6 +643,11 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
                     value={locketInput}
                     onChange={(e) => setLocketInput(e.target.value)}
                   />
+                  {parsedPreviewUser && (
+                    <div style={{ fontSize: 12, color: '#4ade80', marginTop: 6 }}>
+                      Sẽ kích hoạt cho tài khoản: <strong>@{parsedPreviewUser}</strong>
+                    </div>
+                  )}
                 </div>
 
                 <div className="field">
@@ -902,8 +938,8 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
       {/* #faq */}
       <section id="faq" className="section-block">
         <div className="section-head">
-          <div className="eyebrow-pill">Giải đáp thắc mắc</div>
-          <h2>Câu hỏi thường gặp trước khi nâng cấp</h2>
+          <h2>Câu hỏi thường gặp</h2>
+          <p>Giải đáp nhanh trước khi bạn nâng cấp Locket Gold.</p>
         </div>
 
         <div className="faq-list">
