@@ -18,9 +18,24 @@ async function request(path, options = {}) {
 export const api = {
   getShopInfo: () => request('/api/shop-info'),
   getPackages: () => request('/api/packages'),
-  createOrder: (payload) =>
+  register: (payload) =>
+    request('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  login: (payload) =>
+    request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getMe: (token) =>
+    request('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  createOrder: (payload, token = '') =>
     request('/api/orders', {
       method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
       body: JSON.stringify(payload),
     }),
   getOrder: (orderCode) => request(`/api/orders/${encodeURIComponent(orderCode)}`),

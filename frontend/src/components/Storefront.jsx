@@ -122,7 +122,7 @@ function extractLinks(result) {
   return found;
 }
 
-export default function Storefront() {
+export default function Storefront({ authToken = '' }) {
   const [packages, setPackages] = useState([]);
   const [selectedId, setSelectedId] = useState('3_month');
   const [locketInput, setLocketInput] = useState('');
@@ -194,14 +194,17 @@ export default function Storefront() {
     setError('');
     setSubmitting(true);
     try {
-      const data = await api.createOrder({
-        locketInput,
-        packageId: selectedId,
-        os,
-        mitmApps: os === 'ios' ? mitmApps : [],
-        contact,
-        note,
-      });
+      const data = await api.createOrder(
+        {
+          locketInput,
+          packageId: selectedId,
+          os,
+          mitmApps: os === 'ios' ? mitmApps : [],
+          contact,
+          note,
+        },
+        authToken
+      );
       setOrder(data.order);
     } catch (err) {
       setError(err.message);

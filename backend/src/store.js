@@ -8,6 +8,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const PACKAGES_FILE = path.join(DATA_DIR, 'packages.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const USERS_FILE = path.join(DATA_DIR, 'users.json');
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -89,4 +90,24 @@ export function saveSettings(patch) {
   const next = { ...current, ...patch };
   writeJson(SETTINGS_FILE, next);
   return next;
+}
+
+export function getUsers() {
+  return readJson(USERS_FILE, []);
+}
+
+export function findUserByIdentifier(identifier) {
+  const norm = String(identifier || '').trim().toLowerCase();
+  return getUsers().find((u) => u.identifier === norm) || null;
+}
+
+export function findUserById(id) {
+  return getUsers().find((u) => u.id === id) || null;
+}
+
+export function createUser(user) {
+  const users = getUsers();
+  users.push(user);
+  writeJson(USERS_FILE, users);
+  return user;
 }

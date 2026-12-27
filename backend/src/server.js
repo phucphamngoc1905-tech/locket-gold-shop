@@ -7,7 +7,10 @@ import cors from 'cors';
 import { config } from './config.js';
 import {
   createOrder,
+  createUser,
   findOrderByCode,
+  findUserById,
+  findUserByIdentifier,
   getOrders,
   getRetailPackages,
   getSettings,
@@ -32,6 +35,47 @@ app.use(express.json());
 
 function generateOrderCode() {
   return `LG${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+const TOKEN_SECRET = crypto
+  .createHash('sha256')
+  .update(config.adminPassword || 'locket-gold-secret')
+  .digest('hex');
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  const [salt, key] = String(storedHash || '').split(':');
+  if (!salt || !key) return false;
+  const derived = crypto.scryptSync(String(password), salt, 64);
+  return crypto.timingSafeEqual(Buffer.from(key, 'hex'), derived);
+}
+
+function signUserToken(user) {
+  const payload = Buffer.from(
+    JSON.stringify({ id: user.id, identifier: user.identifier, iat: Date.now() })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function getAuthUser(req) {
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith('Bearer ')) return null;
+  const token = auth.slice(7).trim();
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  if (sig !== expected) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return findUserById(data.id);
+  } catch {
+    return null;
+  }
 }
 
 function buildVietQrUrl({ bankId, bankAccount, bankAccountName, amount, orderCode }) {
@@ -59,6 +103,66 @@ function requireAdmin(req, res, next) {
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'locket-gold-shop-backend' });
+});
+
+app.post('/api/auth/register', (req, res) => {
+  const { name, identifier, password } = req.body || {};
+  const cleanName = String(name || '').trim();
+  const cleanId = String(identifier || '').trim().toLowerCase();
+  const cleanPw = String(password || '');
+
+  if (cleanName.length < 2) {
+    return res.status(400).json({ error: 'Vui lòng nhập họ tên (ít nhất 2 ký tự).' });
+  }
+  if (cleanId.length < 4) {
+    return res.status(400).json({ error: 'Vui lòng nhập Email hoặc Số điện thoại hợp lệ.' });
+  }
+  if (cleanPw.length < 6) {
+    return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 6 ký tự.' });
+  }
+  if (findUserByIdentifier(cleanId)) {
+    return res.status(409).json({ error: 'Email hoặc SĐT này đã được đăng ký.' });
+  }
+
+  const user = createUser({
+    id: `usr_${crypto.randomBytes(6).toString('hex')}`,
+    name: cleanName,
+    identifier: cleanId,
+    passwordHash: hashPassword(cleanPw),
+    createdAt: new Date().toISOString(),
+  });
+
+  const token = signUserToken(user);
+  return res.status(201).json({
+    token,
+    user: { id: user.id, name: user.name, identifier: user.identifier },
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const { identifier, password } = req.body || {};
+  const cleanId = String(identifier || '').trim().toLowerCase();
+  const user = findUserByIdentifier(cleanId);
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    return res.status(401).json({ error: 'Email/SĐT hoặc mật khẩu không đúng.' });
+  }
+  const token = signUserToken(user);
+  return res.json({
+    token,
+    user: { id: user.id, name: user.name, identifier: user.identifier },
+  });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ error: 'Chưa đăng nhập.' });
+  }
+  const orders = getOrders().filter((o) => o.userId === user.id);
+  return res.json({
+    user: { id: user.id, name: user.name, identifier: user.identifier },
+    orders,
+  });
 });
 
 app.get('/api/shop-info', (_req, res) => {
@@ -136,9 +240,11 @@ app.post('/api/orders', (req, res) => {
     orderCode,
   });
 
+  const authUser = getAuthUser(req);
   const now = new Date().toISOString();
   const order = {
     orderCode,
+    userId: authUser?.id || null,
     username,
     rawInput: String(locketInput || '').trim(),
     packageId: pkg.packageId,
