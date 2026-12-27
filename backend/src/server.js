@@ -83,8 +83,27 @@ app.get('/api/packages', async (_req, res) => {
   }
 });
 
+const VALID_MITM_APPS = new Set([
+  'locket',
+  'youtube',
+  'spotify',
+  'soundcloud',
+  'duolingo',
+  'alight_motion',
+  'picsart',
+  'truecaller',
+  'wink',
+]);
+
 app.post('/api/orders', (req, res) => {
-  const { locketInput, packageId, os = 'ios', contact = '', note = '' } = req.body || {};
+  const {
+    locketInput,
+    packageId,
+    os = 'ios',
+    mitmApps = ['locket'],
+    contact = '',
+    note = '',
+  } = req.body || {};
 
   const username = normalizeLocketUsername(locketInput);
   if (!username || username.length < 2) {
@@ -98,6 +117,15 @@ app.post('/api/orders', (req, res) => {
   }
 
   const normalizedOs = os === 'android' ? 'android' : 'ios';
+  const normalizedMitmApps =
+    normalizedOs === 'ios'
+      ? Array.from(
+          new Set([
+            'locket',
+            ...(Array.isArray(mitmApps) ? mitmApps.filter((a) => VALID_MITM_APPS.has(a)) : []),
+          ])
+        )
+      : [];
   const orderCode = generateOrderCode();
   const settings = getSettings();
   const qrUrl = buildVietQrUrl({
@@ -118,6 +146,7 @@ app.post('/api/orders', (req, res) => {
     days: pkg.days,
     amount: pkg.price,
     os: normalizedOs,
+    mitmApps: normalizedMitmApps,
     contact: String(contact || '').trim(),
     note: String(note || '').trim(),
     status: 'pending_payment',
@@ -183,6 +212,7 @@ async function processOrderActivation(order, adminNote = '') {
 
   const combinedNote = [
     order.os ? `OS:${order.os}` : '',
+    order.mitmApps?.length ? `MITM:${order.mitmApps.join(',')}` : '',
     order.contact ? `LH:${order.contact}` : '',
     order.note || adminNote || `Don:${order.orderCode}`,
   ]
