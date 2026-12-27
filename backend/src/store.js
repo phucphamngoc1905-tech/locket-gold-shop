@@ -82,6 +82,7 @@ export function getSettings() {
     bankAccount: config.bank.account,
     bankAccountName: config.bank.accountName,
     supportZalo: '',
+    googleClientId: config.googleClientId,
   });
 }
 

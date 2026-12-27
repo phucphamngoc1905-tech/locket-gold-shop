@@ -122,7 +122,7 @@ function extractLinks(result) {
   return found;
 }
 
-export default function Storefront({ authToken = '' }) {
+export default function Storefront({ authToken = '', authUser = null, onRequireAuth }) {
   const [packages, setPackages] = useState([]);
   const [selectedId, setSelectedId] = useState('3_month');
   const [locketInput, setLocketInput] = useState('');
@@ -192,6 +192,11 @@ export default function Storefront({ authToken = '' }) {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    if (!authToken || !authUser) {
+      setError('Bạn cần đăng nhập hoặc đăng ký tài khoản trước khi cài đặt Locket Gold.');
+      onRequireAuth?.('login');
+      return;
+    }
     setSubmitting(true);
     try {
       const data = await api.createOrder(
@@ -547,10 +552,54 @@ export default function Storefront({ authToken = '' }) {
 
           <div className={`card ${order ? 'card-gold' : ''}`}>
             {!order ? (
-              <form onSubmit={handleSubmit}>
-                <h2 className="section-title">
-                  <Smartphone size={18} color="#ffd266" /> 2. Thông tin kích hoạt
-                </h2>
+              !authUser ? (
+                <div>
+                  <h2 className="section-title">
+                    <Smartphone size={18} color="#ffd266" /> 2. Đăng nhập để cài Locket Gold
+                  </h2>
+                  <div
+                    className="alert"
+                    style={{
+                      background: 'var(--gold-soft)',
+                      border: '1px solid var(--border-gold)',
+                      color: '#f5f5f5',
+                    }}
+                  >
+                    Vui lòng <strong>Đăng nhập</strong> hoặc <strong>Đăng ký</strong> trước khi
+                    nhập username Locket và tạo mã thanh toán.
+                  </div>
+                  <div style={{ display: 'grid', gap: 10 }}>
+                    <button
+                      type="button"
+                      className="btn btn-gold"
+                      style={{ width: '100%', padding: '12px 16px' }}
+                      onClick={() => onRequireAuth?.('login')}
+                    >
+                      Đăng nhập / Đăng nhập Google
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ width: '100%', padding: '12px 16px' }}
+                      onClick={() => onRequireAuth?.('phone')}
+                    >
+                      Xác thực bằng Số điện thoại (OTP)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ width: '100%', padding: '12px 16px' }}
+                      onClick={() => onRequireAuth?.('register')}
+                    >
+                      Chưa có tài khoản? Đăng ký ngay
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleSubmit}>
+                  <h2 className="section-title">
+                    <Smartphone size={18} color="#ffd266" /> 2. Thông tin kích hoạt
+                  </h2>
 
                 {error && <div className="alert alert-error">{error}</div>}
 
@@ -690,6 +739,7 @@ export default function Storefront({ authToken = '' }) {
                   )}
                 </button>
               </form>
+              )
             ) : (
               <div>
                 <div

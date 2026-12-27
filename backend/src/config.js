@@ -14,6 +14,12 @@ export const config = {
     accountName: process.env.BANK_ACCOUNT_NAME || '',
   },
   webhookSecret: process.env.WEBHOOK_SECRET || '',
+  googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+  esms: {
+    apiKey: process.env.ESMS_API_KEY || '',
+    secretKey: process.env.ESMS_SECRET_KEY || '',
+    brandname: process.env.ESMS_BRANDNAME || 'Baotrixemay',
+  },
 };
 
 /**

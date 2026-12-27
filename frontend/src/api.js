@@ -17,6 +17,7 @@ async function request(path, options = {}) {
 
 export const api = {
   getShopInfo: () => request('/api/shop-info'),
+  getAuthConfig: () => request('/api/auth/config'),
   getPackages: () => request('/api/packages'),
   register: (payload) =>
     request('/api/auth/register', {
@@ -25,6 +26,21 @@ export const api = {
     }),
   login: (payload) =>
     request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  googleLogin: (idToken) =>
+    request('/api/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ idToken }),
+    }),
+  sendPhoneOtp: (phone) =>
+    request('/api/auth/phone/send-otp', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    }),
+  verifyPhoneOtp: (payload) =>
+    request('/api/auth/phone/verify-otp', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

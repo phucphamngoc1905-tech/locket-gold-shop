@@ -153,6 +153,182 @@ app.post('/api/auth/login', (req, res) => {
   });
 });
 
+const otpStore = new Map();
+
+function normalizePhone(raw) {
+  let digits = String(raw || '').replace(/[^\d+]/g, '');
+  if (digits.startsWith('+84')) digits = `0${digits.slice(3)}`;
+  if (digits.startsWith('84') && digits.length >= 11) digits = `0${digits.slice(2)}`;
+  return digits;
+}
+
+app.get('/api/auth/config', (_req, res) => {
+  const settings = getSettings();
+  const googleClientId = settings.googleClientId || config.googleClientId || '';
+  const smsEnabled = Boolean(config.esms.apiKey && config.esms.secretKey);
+  res.json({
+    googleEnabled: Boolean(googleClientId),
+    googleClientId,
+    smsEnabled,
+  });
+});
+
+app.post('/api/auth/google', async (req, res) => {
+  const { idToken } = req.body || {};
+  const settings = getSettings();
+  const expectedClientId = settings.googleClientId || config.googleClientId || '';
+
+  if (!expectedClientId) {
+    return res.status(503).json({
+      error: 'Chưa cấu hình Google Client ID (vào /admin -> Cài đặt hoặc biến GOOGLE_CLIENT_ID).',
+    });
+  }
+  if (!idToken) {
+    return res.status(400).json({ error: 'Thiếu Google ID token.' });
+  }
+
+  try {
+    const verifyRes = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    const payload = await verifyRes.json().catch(() => ({}));
+    if (!verifyRes.ok || payload.aud !== expectedClientId || payload.email_verified !== 'true') {
+      return res.status(401).json({ error: 'Xác thực Google thất bại hoặc token không hợp lệ.' });
+    }
+
+    const email = String(payload.email || '').trim().toLowerCase();
+    let user = findUserByIdentifier(email);
+    if (!user) {
+      user = createUser({
+        id: `usr_${crypto.randomBytes(6).toString('hex')}`,
+        name: String(payload.name || email.split('@')[0]),
+        identifier: email,
+        provider: 'google',
+        googleSub: payload.sub,
+        phoneVerified: false,
+        passwordHash: '',
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    const token = signUserToken(user);
+    return res.json({
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        identifier: user.identifier,
+        provider: user.provider || 'local',
+        phoneVerified: Boolean(user.phoneVerified),
+      },
+    });
+  } catch {
+    return res.status(502).json({ error: 'Không thể kết nối máy chủ xác thực Google.' });
+  }
+});
+
+app.post('/api/auth/phone/send-otp', async (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  if (!/^0[35789]\d{8}$/.test(phone)) {
+    return res.status(400).json({ error: 'Số điện thoại Việt Nam không hợp lệ (VD: 09xxxxxxxx).' });
+  }
+
+  if (!config.esms.apiKey || !config.esms.secretKey) {
+    return res.status(503).json({
+      error:
+        'Chưa cấu hình dịch vụ SMS OTP (ESMS_API_KEY / ESMS_SECRET_KEY) trên server. Vui lòng dùng Đăng nhập Google hoặc Email/Mật khẩu.',
+    });
+  }
+
+  const existing = otpStore.get(phone);
+  if (existing && Date.now() - existing.sentAt < 45_000) {
+    return res.status(429).json({ error: 'Vui lòng chờ 45 giây trước khi gửi lại mã OTP.' });
+  }
+
+  const otp = String(crypto.randomInt(100000, 999999));
+  otpStore.set(phone, {
+    otp,
+    expiresAt: Date.now() + 5 * 60 * 1000,
+    sentAt: Date.now(),
+    attempts: 0,
+  });
+
+  try {
+    const smsRes = await fetch(
+      'https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ApiKey: config.esms.apiKey,
+          SecretKey: config.esms.secretKey,
+          Phone: phone,
+          Content: `Ma xac thuc Locket Gold Store cua ban la: ${otp}. Hieu luc 5 phut.`,
+          SmsType: '2',
+          Brandname: config.esms.brandname,
+        }),
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+    const smsData = await smsRes.json().catch(() => ({}));
+    if (!smsRes.ok || String(smsData.CodeResult) !== '100') {
+      otpStore.delete(phone);
+      return res.status(502).json({ error: smsData.ErrorMessage || 'Gửi SMS OTP thất bại.' });
+    }
+    return res.json({ ok: true, message: 'Đã gửi mã OTP về số điện thoại của bạn.' });
+  } catch {
+    otpStore.delete(phone);
+    return res.status(502).json({ error: 'Không thể kết nối cổng gửi SMS.' });
+  }
+});
+
+app.post('/api/auth/phone/verify-otp', (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  const otp = String(req.body?.otp || '').trim();
+  const cleanName = String(req.body?.name || '').trim();
+
+  const record = otpStore.get(phone);
+  if (!record || Date.now() > record.expiresAt) {
+    otpStore.delete(phone);
+    return res.status(400).json({ error: 'Mã OTP đã hết hạn hoặc chưa được gửi.' });
+  }
+  if (record.attempts >= 5) {
+    otpStore.delete(phone);
+    return res.status(429).json({ error: 'Nhập sai quá 5 lần. Vui lòng gửi lại mã OTP mới.' });
+  }
+  if (record.otp !== otp) {
+    record.attempts += 1;
+    return res.status(401).json({ error: 'Mã OTP không chính xác.' });
+  }
+
+  otpStore.delete(phone);
+  let user = findUserByIdentifier(phone);
+  if (!user) {
+    user = createUser({
+      id: `usr_${crypto.randomBytes(6).toString('hex')}`,
+      name: cleanName.length >= 2 ? cleanName : `Khách ${phone.slice(-4)}`,
+      identifier: phone,
+      provider: 'phone',
+      phoneVerified: true,
+      passwordHash: '',
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  const token = signUserToken(user);
+  return res.json({
+    token,
+    user: {
+      id: user.id,
+      name: user.name,
+      identifier: user.identifier,
+      provider: user.provider || 'phone',
+      phoneVerified: true,
+    },
+  });
+});
+
 app.get('/api/auth/me', (req, res) => {
   const user = getAuthUser(req);
   if (!user) {
@@ -200,6 +376,13 @@ const VALID_MITM_APPS = new Set([
 ]);
 
 app.post('/api/orders', (req, res) => {
+  const authUser = getAuthUser(req);
+  if (!authUser) {
+    return res.status(401).json({
+      error: 'Vui lòng đăng nhập hoặc đăng ký tài khoản trước khi đặt mua Locket Gold.',
+    });
+  }
+
   const {
     locketInput,
     packageId,
@@ -240,11 +423,10 @@ app.post('/api/orders', (req, res) => {
     orderCode,
   });
 
-  const authUser = getAuthUser(req);
   const now = new Date().toISOString();
   const order = {
     orderCode,
-    userId: authUser?.id || null,
+    userId: authUser.id,
     username,
     rawInput: String(locketInput || '').trim(),
     packageId: pkg.packageId,
@@ -414,7 +596,8 @@ app.get('/api/admin/settings', requireAdmin, (_req, res) => {
 });
 
 app.put('/api/admin/settings', requireAdmin, (req, res) => {
-  const { shopName, bankId, bankAccount, bankAccountName, supportZalo } = req.body || {};
+  const { shopName, bankId, bankAccount, bankAccountName, supportZalo, googleClientId } =
+    req.body || {};
   const settings = saveSettings({
     ...(shopName !== undefined ? { shopName: String(shopName).trim() } : {}),
     ...(bankId !== undefined ? { bankId: String(bankId).trim().toUpperCase() } : {}),
@@ -423,6 +606,7 @@ app.put('/api/admin/settings', requireAdmin, (req, res) => {
       ? { bankAccountName: String(bankAccountName).trim().toUpperCase() }
       : {}),
     ...(supportZalo !== undefined ? { supportZalo: String(supportZalo).trim() } : {}),
+    ...(googleClientId !== undefined ? { googleClientId: String(googleClientId).trim() } : {}),
   });
   return res.json({ settings });
 });

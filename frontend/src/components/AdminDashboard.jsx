@@ -482,6 +482,15 @@ export default function AdminDashboard() {
               onChange={(e) => setSettings({ ...settings, supportZalo: e.target.value })}
             />
           </div>
+          <div className="field">
+            <label>Google Client ID (để bật Đăng nhập bằng Google)</label>
+            <input
+              className="input"
+              placeholder="1234567890-xxxx.apps.googleusercontent.com"
+              value={settings.googleClientId || ''}
+              onChange={(e) => setSettings({ ...settings, googleClientId: e.target.value })}
+            />
+          </div>
           <button type="submit" className="btn btn-gold">
             <Save size={15} /> Lưu cấu hình
           </button>
