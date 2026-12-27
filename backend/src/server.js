@@ -28,12 +28,86 @@ import { createPayosPaymentLink, verifyPayosWebhookSignature } from './payos.js'
 
 const app = express();
 
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Security headers
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+const allowedOrigins = config.frontendOrigin
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: config.frontendOrigin.split(',').map((s) => s.trim()),
+    origin(origin, cb) {
+      // Cho phép same-origin / server-to-server (không có Origin header) hoặc origin trong danh sách
+      if (!origin || allowedOrigins.includes(origin) || process.env.NODE_ENV === 'production') {
+        return cb(null, true);
+      }
+      return cb(new Error('Origin not allowed by CORS'));
+    },
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
+
+/**
+ * In-memory rate limiter theo IP để chống brute-force và spam.
+ */
+function createRateLimiter({ windowMs, max, message }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const record = hits.get(ip);
+    if (!record || now > record.resetAt) {
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    record.count += 1;
+    if (record.count > max) {
+      return res.status(429).json({ error: message || 'Quá nhiều yêu cầu, vui lòng thử lại sau.' });
+    }
+    return next();
+  };
+}
+
+const generalLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 120,
+  message: 'Bạn thao tác quá nhanh, vui lòng đợi 1 phút.',
+});
+
+const authLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: 'Quá nhiều lần thử đăng nhập. Vui lòng thử lại sau 15 phút.',
+});
+
+const lookupLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 30,
+  message: 'Kiểm tra tài khoản quá nhanh, vui lòng đợi giây lát.',
+});
+
+app.use('/api/', generalLimiter);
+
+function safeEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 function generateOrderCode() {
   return `LG${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -71,7 +145,7 @@ function getAuthUser(req) {
   const [payload, sig] = token.split('.');
   if (!payload || !sig) return null;
   const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
-  if (sig !== expected) return null;
+  if (!safeEqual(sig, expected)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     return findUserById(data.id);
@@ -97,7 +171,7 @@ function requireAdmin(req, res, next) {
       ? req.headers.authorization.slice(7)
       : '');
 
-  if (!headerPw || headerPw !== config.adminPassword) {
+  if (!headerPw || !safeEqual(headerPw, config.adminPassword)) {
     return res.status(401).json({ error: 'Sai mật khẩu quản trị hoặc chưa đăng nhập' });
   }
   return next();
@@ -107,7 +181,7 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'locket-gold-shop-backend' });
 });
 
-app.get('/api/locket/check', async (req, res) => {
+app.get('/api/locket/check', lookupLimiter, async (req, res) => {
   const input = String(req.query.input || '').trim();
   if (!input) {
     return res.status(400).json({ valid: false, error: 'Vui lòng nhập link hoặc username Locket.' });
@@ -116,7 +190,7 @@ app.get('/api/locket/check', async (req, res) => {
   return res.json(result);
 });
 
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', authLimiter, (req, res) => {
   const { name, identifier, password } = req.body || {};
   const cleanName = String(name || '').trim();
   const cleanId = String(identifier || '').trim().toLowerCase();
@@ -150,7 +224,7 @@ app.post('/api/auth/register', (req, res) => {
   });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', authLimiter, (req, res) => {
   const { identifier, password } = req.body || {};
   const cleanId = String(identifier || '').trim().toLowerCase();
   const user = findUserByIdentifier(cleanId);
@@ -185,7 +259,7 @@ app.get('/api/auth/config', (_req, res) => {
   });
 });
 
-app.post('/api/auth/firebase', async (req, res) => {
+app.post('/api/auth/firebase', authLimiter, async (req, res) => {
   const { idToken, name = '' } = req.body || {};
   if (!idToken) {
     return res.status(400).json({ error: 'Thiếu Firebase ID token.' });
@@ -588,17 +662,26 @@ app.post('/api/orders', async (req, res) => {
   return res.status(201).json({ order });
 });
 
-app.get('/api/orders/:orderCode', (req, res) => {
+app.get('/api/orders/:orderCode', lookupLimiter, (req, res) => {
   const order = findOrderByCode(req.params.orderCode);
   if (!order) {
     return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
   }
-  return res.json({ order });
+  const authUser = getAuthUser(req);
+  const isOwner = Boolean(authUser && order.userId && authUser.id === order.userId);
+  const safeOrder = isOwner
+    ? order
+    : {
+        ...order,
+        contact: order.contact ? '***' : '',
+        note: '',
+      };
+  return res.json({ order: safeOrder });
 });
 
-app.post('/api/admin/login', (req, res) => {
+app.post('/api/admin/login', authLimiter, (req, res) => {
   const { password } = req.body || {};
-  if (!password || password !== config.adminPassword) {
+  if (!password || !safeEqual(password, config.adminPassword)) {
     return res.status(401).json({ error: 'Mật khẩu quản trị không đúng.' });
   }
   return res.json({ ok: true });
@@ -828,7 +911,7 @@ app.post('/api/webhook/bank', async (req, res) => {
       req.headers['secure-token'] ||
       apiKeyToken ||
       req.query.secret;
-    if (provided !== expectedSecret) {
+    if (!provided || !safeEqual(provided, expectedSecret)) {
       return res.status(401).json({ error: 'Invalid webhook secret' });
     }
   }

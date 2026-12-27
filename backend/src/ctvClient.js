@@ -26,8 +26,8 @@ export function normalizeLocketUsername(input) {
  */
 export async function lookupLocketProfile(input) {
   const username = normalizeLocketUsername(input);
-  if (!username || username.length < 2) {
-    return { valid: false, username: '', reason: 'Username Locket quá ngắn.' };
+  if (!username || !/^[a-zA-Z0-9._]{2,40}$/.test(username)) {
+    return { valid: false, username: '', reason: 'Username Locket chỉ gồm chữ, số, dấu chấm hoặc gạch dưới (2–40 ký tự).' };
   }
 
   try {
