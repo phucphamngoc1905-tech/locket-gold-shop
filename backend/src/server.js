@@ -21,6 +21,7 @@ import {
 import {
   activateLocketGold,
   fetchUpstreamPackages,
+  lookupLocketProfile,
   normalizeLocketUsername,
 } from './ctvClient.js';
 import { createPayosPaymentLink, verifyPayosWebhookSignature } from './payos.js';
@@ -104,6 +105,15 @@ function requireAdmin(req, res, next) {
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'locket-gold-shop-backend' });
+});
+
+app.get('/api/locket/check', async (req, res) => {
+  const input = String(req.query.input || '').trim();
+  if (!input) {
+    return res.status(400).json({ valid: false, error: 'Vui lòng nhập link hoặc username Locket.' });
+  }
+  const result = await lookupLocketProfile(input);
+  return res.json(result);
 });
 
 app.post('/api/auth/register', (req, res) => {

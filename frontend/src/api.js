@@ -19,6 +19,8 @@ export const api = {
   getShopInfo: () => request('/api/shop-info'),
   getAuthConfig: () => request('/api/auth/config'),
   getPackages: () => request('/api/packages'),
+  checkLocketProfile: (input) =>
+    request(`/api/locket/check?input=${encodeURIComponent(input)}`),
   register: (payload) =>
     request('/api/auth/register', {
       method: 'POST',

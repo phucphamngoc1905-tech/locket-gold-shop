@@ -173,6 +173,8 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
   const [packages, setPackages] = useState([]);
   const [selectedId, setSelectedId] = useState('3_month');
   const [locketInput, setLocketInput] = useState('');
+  const [locketProfile, setLocketProfile] = useState(null);
+  const [checkingProfile, setCheckingProfile] = useState(false);
   const [os, setOs] = useState('ios');
   const [mitmApps, setMitmApps] = useState(['locket']);
   const [contact, setContact] = useState('');
@@ -236,12 +238,49 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
     setTimeout(() => setCopiedKey(''), 1800);
   }
 
+  useEffect(() => {
+    const trimmed = locketInput.trim();
+    if (!trimmed || trimmed.length < 2) {
+      setLocketProfile(null);
+      return undefined;
+    }
+    const timer = setTimeout(async () => {
+      setCheckingProfile(true);
+      try {
+        const res = await api.checkLocketProfile(trimmed);
+        setLocketProfile(res);
+      } catch {
+        setLocketProfile(null);
+      } finally {
+        setCheckingProfile(false);
+      }
+    }, 550);
+    return () => clearTimeout(timer);
+  }, [locketInput]);
+
+  async function handleCheckProfile() {
+    if (!locketInput.trim()) return;
+    setCheckingProfile(true);
+    try {
+      const res = await api.checkLocketProfile(locketInput.trim());
+      setLocketProfile(res);
+    } catch {
+      setLocketProfile(null);
+    } finally {
+      setCheckingProfile(false);
+    }
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
     if (!authToken || !authUser) {
       setError('Bạn cần đăng nhập hoặc đăng ký tài khoản trước khi cài đặt Locket Gold.');
       onRequireAuth?.('login');
+      return;
+    }
+    if (locketProfile && locketProfile.valid === false) {
+      setError(locketProfile.reason || 'Không tìm thấy tài khoản Locket này. Vui lòng kiểm tra lại.');
       return;
     }
     setSubmitting(true);
@@ -669,16 +708,94 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
 
                 <div className="field">
                   <label>Link hoặc Username Locket *</label>
-                  <input
-                    className="input"
-                    required
-                    placeholder="https://locket.cam/username hoặc username"
-                    value={locketInput}
-                    onChange={(e) => setLocketInput(e.target.value)}
-                  />
-                  {parsedPreviewUser && (
-                    <div style={{ fontSize: 12, color: '#4ade80', marginTop: 6 }}>
-                      Sẽ kích hoạt cho tài khoản: <strong>@{parsedPreviewUser}</strong>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      className="input"
+                      required
+                      placeholder="https://locket.cam/username hoặc username"
+                      value={locketInput}
+                      onChange={(e) => setLocketInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ whiteSpace: 'nowrap', padding: '10px 14px' }}
+                      disabled={checkingProfile || !locketInput.trim()}
+                      onClick={handleCheckProfile}
+                    >
+                      {checkingProfile ? 'Đang kiểm...' : 'Kiểm tra'}
+                    </button>
+                  </div>
+
+                  {locketProfile && locketProfile.valid && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 12,
+                        marginTop: 10,
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        background: 'rgba(34, 197, 94, 0.1)',
+                        border: '1px solid rgba(34, 197, 94, 0.3)',
+                      }}
+                    >
+                      {locketProfile.avatarUrl ? (
+                        <img
+                          src={locketProfile.avatarUrl}
+                          alt={locketProfile.username}
+                          style={{
+                            width: 42,
+                            height: 42,
+                            borderRadius: '50%',
+                            objectFit: 'cover',
+                            border: '2px solid var(--gold)',
+                          }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            width: 42,
+                            height: 42,
+                            borderRadius: '50%',
+                            background: 'var(--gold-soft)',
+                            border: '2px solid var(--gold)',
+                            color: 'var(--gold-strong)',
+                            display: 'grid',
+                            placeItems: 'center',
+                            fontWeight: 800,
+                            fontSize: 15,
+                          }}
+                        >
+                          {locketProfile.initials}
+                        </div>
+                      )}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13.5, color: '#86efac' }}>
+                          ✓ Hợp lệ: @{locketProfile.username}
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                          {locketProfile.unverified
+                            ? 'Đã nhận diện username (chưa kiểm tra được từ máy chủ Locket)'
+                            : 'Tìm thấy tài khoản trên Locket'}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {locketProfile && locketProfile.valid === false && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        background: 'rgba(239, 68, 68, 0.12)',
+                        border: '1px solid rgba(239, 68, 68, 0.3)',
+                        color: '#fca5a5',
+                        fontSize: 12.5,
+                      }}
+                    >
+                      ✕ {locketProfile.reason || 'Link hoặc username Locket không tồn tại.'}
                     </div>
                   )}
                 </div>

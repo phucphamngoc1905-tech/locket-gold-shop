@@ -21,6 +21,60 @@ export function normalizeLocketUsername(input) {
   return raw.replace(/^@/, '').split(/[/?#\s]/)[0].trim();
 }
 
+/**
+ * Kiểm tra tài khoản Locket công khai qua https://locket.cam/<username> và lấy avatar.
+ */
+export async function lookupLocketProfile(input) {
+  const username = normalizeLocketUsername(input);
+  if (!username || username.length < 2) {
+    return { valid: false, username: '', reason: 'Username Locket quá ngắn.' };
+  }
+
+  try {
+    const res = await fetch(`https://locket.cam/${encodeURIComponent(username)}`, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (res.status === 404) {
+      return {
+        valid: false,
+        username,
+        reason: `Không tìm thấy tài khoản @${username} trên Locket.`,
+      };
+    }
+
+    if (!res.ok) {
+      return { valid: true, username, avatarUrl: '', initials: username.slice(0, 2).toUpperCase() };
+    }
+
+    const html = await res.text();
+    const imgMatch = html.match(/class="profile-pic-img"\s+src="([^"]+)"/i);
+    const initialsMatch = html.match(/class="profile-pic-initials"[^>]*>([^<]+)</i);
+    const avatarUrl = imgMatch?.[1] ? imgMatch[1].replace(/&amp;/g, '&') : '';
+    const initials = initialsMatch?.[1]?.trim() || username.slice(0, 2).toUpperCase();
+
+    return {
+      valid: true,
+      username,
+      avatarUrl,
+      initials,
+      profileUrl: `https://locket.cam/${username}`,
+    };
+  } catch {
+    return {
+      valid: true,
+      username,
+      avatarUrl: '',
+      initials: username.slice(0, 2).toUpperCase(),
+      unverified: true,
+    };
+  }
+}
+
 function buildHeaders() {
   if (!config.ctvApiKey) {
     throw new Error('Thiếu cấu hình CTV_API_KEY trong backend/.env');
