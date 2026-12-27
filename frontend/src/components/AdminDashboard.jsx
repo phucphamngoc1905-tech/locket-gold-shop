@@ -483,13 +483,40 @@ export default function AdminDashboard() {
             />
           </div>
           <div className="field">
-            <label>Google Client ID (để bật Đăng nhập bằng Google)</label>
+            <label>Google Client ID (tùy chọn)</label>
             <input
               className="input"
               placeholder="1234567890-xxxx.apps.googleusercontent.com"
               value={settings.googleClientId || ''}
               onChange={(e) => setSettings({ ...settings, googleClientId: e.target.value })}
             />
+          </div>
+          <div className="field">
+            <label>Webhook Secret (SePay Apikey / Casso Secure-Token)</label>
+            <input
+              className="input mono"
+              placeholder="Nhập mã bí mật để bảo vệ webhook tự động duyệt..."
+              value={settings.webhookSecret || ''}
+              onChange={(e) => setSettings({ ...settings, webhookSecret: e.target.value })}
+            />
+          </div>
+          <div
+            className="alert"
+            style={{
+              background: 'var(--bg-soft)',
+              border: '1px solid var(--border)',
+              color: 'var(--muted)',
+              fontSize: 12.5,
+            }}
+          >
+            <strong style={{ color: 'var(--text)' }}>Tự động nâng cấp khi nhận tiền (SePay / Casso):</strong>
+            <div className="mono" style={{ marginTop: 6, color: 'var(--gold-strong)', wordBreak: 'break-all' }}>
+              {window.location.origin}/api/webhook/bank
+            </div>
+            <div style={{ marginTop: 6 }}>
+              Gắn URL này vào SePay hoặc Casso cho STK Techcombank. Khi khách chuyển khoản đúng mã{' '}
+              <code>LGxxxxxx</code> và đủ tiền, hệ thống sẽ tự động kích hoạt ngay.
+            </div>
           </div>
           <button type="submit" className="btn btn-gold">
             <Save size={15} /> Lưu cấu hình

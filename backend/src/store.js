@@ -83,6 +83,7 @@ export function getSettings() {
     bankAccountName: config.bank.accountName,
     supportZalo: '',
     googleClientId: config.googleClientId,
+    webhookSecret: config.webhookSecret,
   });
 }
 

@@ -441,7 +441,7 @@ const VALID_MITM_APPS = new Set([
   'wink',
 ]);
 
-app.post('/api/orders', (req, res) => {
+app.post('/api/orders', async (req, res) => {
   const authUser = getAuthUser(req);
   if (!authUser) {
     return res.status(401).json({
@@ -519,6 +519,31 @@ app.post('/api/orders', (req, res) => {
   };
 
   createOrder(order);
+
+  // Gói dùng thử 0đ (không có chuyển khoản): tự động kích hoạt ngay (tối đa 1 lần/tài khoản)
+  if (pkg.price === 0) {
+    const alreadyTried = getOrders().some(
+      (o) =>
+        o.orderCode !== order.orderCode &&
+        o.userId === authUser.id &&
+        o.packageId === 'trial' &&
+        o.status === 'activated'
+    );
+    if (alreadyTried) {
+      updateOrder(order.orderCode, {
+        status: 'cancelled',
+        activationError: 'Mỗi tài khoản chỉ được dùng thử miễn phí 1 lần.',
+      });
+      return res.status(400).json({ error: 'Mỗi tài khoản chỉ được dùng thử miễn phí 1 lần.' });
+    }
+    try {
+      const activated = await processOrderActivation(order, 'Auto-activated free trial');
+      return res.status(201).json({ order: activated });
+    } catch (err) {
+      return res.status(201).json({ order: findOrderByCode(order.orderCode), warning: err.message });
+    }
+  }
+
   return res.status(201).json({ order });
 });
 
@@ -662,8 +687,15 @@ app.get('/api/admin/settings', requireAdmin, (_req, res) => {
 });
 
 app.put('/api/admin/settings', requireAdmin, (req, res) => {
-  const { shopName, bankId, bankAccount, bankAccountName, supportZalo, googleClientId } =
-    req.body || {};
+  const {
+    shopName,
+    bankId,
+    bankAccount,
+    bankAccountName,
+    supportZalo,
+    googleClientId,
+    webhookSecret,
+  } = req.body || {};
   const settings = saveSettings({
     ...(shopName !== undefined ? { shopName: String(shopName).trim() } : {}),
     ...(bankId !== undefined ? { bankId: String(bankId).trim().toUpperCase() } : {}),
@@ -673,46 +705,71 @@ app.put('/api/admin/settings', requireAdmin, (req, res) => {
       : {}),
     ...(supportZalo !== undefined ? { supportZalo: String(supportZalo).trim() } : {}),
     ...(googleClientId !== undefined ? { googleClientId: String(googleClientId).trim() } : {}),
+    ...(webhookSecret !== undefined ? { webhookSecret: String(webhookSecret).trim() } : {}),
   });
   return res.json({ settings });
 });
 
 /**
- * Webhook tùy chọn (SePay / Casso) để tự động duyệt đơn khi nhận chuyển khoản.
+ * Webhook tự động duyệt & nâng cấp khi nhận chuyển khoản (tương thích SePay & Casso).
  */
 app.post('/api/webhook/bank', async (req, res) => {
-  if (config.webhookSecret) {
-    const provided = req.headers['x-webhook-secret'] || req.query.secret;
-    if (provided !== config.webhookSecret) {
+  const settings = getSettings();
+  const expectedSecret = settings.webhookSecret || config.webhookSecret || '';
+  if (expectedSecret) {
+    const authHeader = String(req.headers.authorization || '');
+    const apiKeyToken = authHeader.startsWith('Apikey ') ? authHeader.slice(7).trim() : '';
+    const provided =
+      req.headers['x-webhook-secret'] ||
+      req.headers['secure-token'] ||
+      apiKeyToken ||
+      req.query.secret;
+    if (provided !== expectedSecret) {
       return res.status(401).json({ error: 'Invalid webhook secret' });
     }
   }
 
-  const content = String(
-    req.body?.content || req.body?.description || req.body?.transaction_content || ''
-  ).toUpperCase();
-  const amount = Number(req.body?.transferAmount || req.body?.amount || 0);
+  // Casso gửi mảng data[], SePay gửi object phẳng
+  const txList = Array.isArray(req.body?.data) ? req.body.data : [req.body || {}];
+  const results = [];
 
-  const match = content.match(/\bLG[A-F0-9]{6}\b/);
-  if (!match) {
-    return res.json({ ok: true, ignored: true, reason: 'No order code found' });
+  for (const tx of txList) {
+    if (tx.transferType && String(tx.transferType).toLowerCase() !== 'in') {
+      results.push({ ignored: true, reason: 'Outgoing transfer ignored' });
+      continue;
+    }
+
+    const content = String(
+      tx.code || tx.content || tx.description || tx.transaction_content || ''
+    ).toUpperCase();
+    const amount = Number(tx.transferAmount ?? tx.amount ?? 0);
+
+    const match = content.match(/\bLG[A-F0-9]{6}\b/);
+    if (!match) {
+      results.push({ ignored: true, reason: 'No order code found' });
+      continue;
+    }
+
+    const order = findOrderByCode(match[0]);
+    if (!order || order.status === 'activated') {
+      results.push({ orderCode: match[0], ignored: true, reason: 'Order missing or already activated' });
+      continue;
+    }
+
+    if (amount < order.amount) {
+      results.push({ orderCode: order.orderCode, ignored: true, reason: 'Insufficient transfer amount' });
+      continue;
+    }
+
+    try {
+      const updated = await processOrderActivation(order, 'Auto-approved via bank webhook');
+      results.push({ orderCode: updated.orderCode, activated: true });
+    } catch (err) {
+      results.push({ orderCode: order.orderCode, activated: false, error: err.message });
+    }
   }
 
-  const order = findOrderByCode(match[0]);
-  if (!order || order.status === 'activated') {
-    return res.json({ ok: true, ignored: true, reason: 'Order missing or already activated' });
-  }
-
-  if (amount < order.amount) {
-    return res.json({ ok: true, ignored: true, reason: 'Insufficient transfer amount' });
-  }
-
-  try {
-    const updated = await processOrderActivation(order, 'Auto-approved via bank webhook');
-    return res.json({ ok: true, order: updated });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.message });
-  }
+  return res.json({ ok: true, results });
 });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
