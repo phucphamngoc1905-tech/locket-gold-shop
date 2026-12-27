@@ -1,0 +1,73 @@
+const API_BASE = import.meta.env.VITE_API_URL || '';
+
+async function request(path, options = {}) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export const api = {
+  getShopInfo: () => request('/api/shop-info'),
+  getPackages: () => request('/api/packages'),
+  createOrder: (payload) =>
+    request('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getOrder: (orderCode) => request(`/api/orders/${encodeURIComponent(orderCode)}`),
+
+  adminLogin: (password) =>
+    request('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  adminGetOrders: (password, status = '') =>
+    request(`/api/admin/orders${status ? `?status=${encodeURIComponent(status)}` : ''}`, {
+      headers: { 'x-admin-password': password },
+    }),
+  adminApproveOrder: (password, orderCode, note = '') =>
+    request(`/api/admin/orders/${encodeURIComponent(orderCode)}/approve`, {
+      method: 'POST',
+      headers: { 'x-admin-password': password },
+      body: JSON.stringify({ note }),
+    }),
+  adminRejectOrder: (password, orderCode, reason = '') =>
+    request(`/api/admin/orders/${encodeURIComponent(orderCode)}/reject`, {
+      method: 'POST',
+      headers: { 'x-admin-password': password },
+      body: JSON.stringify({ reason }),
+    }),
+  adminGetPackages: (password) =>
+    request('/api/admin/packages', {
+      headers: { 'x-admin-password': password },
+    }),
+  adminUpdatePackage: (password, packageId, payload) =>
+    request(`/api/admin/packages/${encodeURIComponent(packageId)}`, {
+      method: 'PUT',
+      headers: { 'x-admin-password': password },
+      body: JSON.stringify(payload),
+    }),
+  adminGetSettings: (password) =>
+    request('/api/admin/settings', {
+      headers: { 'x-admin-password': password },
+    }),
+  adminUpdateSettings: (password, payload) =>
+    request('/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'x-admin-password': password },
+      body: JSON.stringify(payload),
+    }),
+};
+
+export function formatVnd(amount) {
+  return `${Number(amount || 0).toLocaleString('vi-VN')} đ`;
+}

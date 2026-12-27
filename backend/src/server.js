@@ -1,0 +1,331 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import cors from 'cors';
+import { config } from './config.js';
+import {
+  createOrder,
+  findOrderByCode,
+  getOrders,
+  getRetailPackages,
+  getSettings,
+  saveRetailPackages,
+  saveSettings,
+  updateOrder,
+} from './store.js';
+import {
+  activateLocketGold,
+  fetchUpstreamPackages,
+  normalizeLocketUsername,
+} from './ctvClient.js';
+
+const app = express();
+
+app.use(
+  cors({
+    origin: config.frontendOrigin.split(',').map((s) => s.trim()),
+  })
+);
+app.use(express.json());
+
+function generateOrderCode() {
+  return `LG${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+function buildVietQrUrl({ bankId, bankAccount, bankAccountName, amount, orderCode }) {
+  if (!bankId || !bankAccount || amount <= 0) return null;
+  const params = new URLSearchParams({
+    amount: String(amount),
+    addInfo: orderCode,
+    accountName: bankAccountName || '',
+  });
+  return `https://img.vietqr.io/image/${encodeURIComponent(bankId)}-${encodeURIComponent(bankAccount)}-compact2.png?${params.toString()}`;
+}
+
+function requireAdmin(req, res, next) {
+  const headerPw =
+    req.headers['x-admin-password'] ||
+    (req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7)
+      : '');
+
+  if (!headerPw || headerPw !== config.adminPassword) {
+    return res.status(401).json({ error: 'Sai mật khẩu quản trị hoặc chưa đăng nhập' });
+  }
+  return next();
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'locket-gold-shop-backend' });
+});
+
+app.get('/api/shop-info', (_req, res) => {
+  const settings = getSettings();
+  res.json({
+    shopName: settings.shopName,
+    supportZalo: settings.supportZalo,
+  });
+});
+
+app.get('/api/packages', async (_req, res) => {
+  const localPackages = getRetailPackages().filter((p) => p.active);
+  try {
+    const upstream = await fetchUpstreamPackages();
+    const upstreamIds = new Set(upstream.map((p) => p.packageId));
+    const merged = localPackages.filter(
+      (p) => upstreamIds.size === 0 || upstreamIds.has(p.packageId)
+    );
+    return res.json({ packages: merged, synced: true });
+  } catch {
+    return res.json({ packages: localPackages, synced: false });
+  }
+});
+
+app.post('/api/orders', (req, res) => {
+  const { locketInput, packageId, os = 'ios', contact = '', note = '' } = req.body || {};
+
+  const username = normalizeLocketUsername(locketInput);
+  if (!username || username.length < 2) {
+    return res.status(400).json({ error: 'Vui lòng nhập username hoặc link Locket hợp lệ.' });
+  }
+
+  const packages = getRetailPackages();
+  const pkg = packages.find((p) => p.packageId === packageId && p.active);
+  if (!pkg) {
+    return res.status(400).json({ error: 'Gói Locket Gold không hợp lệ hoặc đã tạm ẩn.' });
+  }
+
+  const normalizedOs = os === 'android' ? 'android' : 'ios';
+  const orderCode = generateOrderCode();
+  const settings = getSettings();
+  const qrUrl = buildVietQrUrl({
+    bankId: settings.bankId,
+    bankAccount: settings.bankAccount,
+    bankAccountName: settings.bankAccountName,
+    amount: pkg.price,
+    orderCode,
+  });
+
+  const now = new Date().toISOString();
+  const order = {
+    orderCode,
+    username,
+    rawInput: String(locketInput || '').trim(),
+    packageId: pkg.packageId,
+    packageName: pkg.name,
+    days: pkg.days,
+    amount: pkg.price,
+    os: normalizedOs,
+    contact: String(contact || '').trim(),
+    note: String(note || '').trim(),
+    status: 'pending_payment',
+    payment: {
+      bankId: settings.bankId,
+      bankAccount: settings.bankAccount,
+      bankAccountName: settings.bankAccountName,
+      transferContent: orderCode,
+      qrUrl,
+    },
+    activationResult: null,
+    activationError: null,
+    createdAt: now,
+    updatedAt: now,
+    activatedAt: null,
+  };
+
+  createOrder(order);
+  return res.status(201).json({ order });
+});
+
+app.get('/api/orders/:orderCode', (req, res) => {
+  const order = findOrderByCode(req.params.orderCode);
+  if (!order) {
+    return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+  }
+  return res.json({ order });
+});
+
+app.post('/api/admin/login', (req, res) => {
+  const { password } = req.body || {};
+  if (!password || password !== config.adminPassword) {
+    return res.status(401).json({ error: 'Mật khẩu quản trị không đúng.' });
+  }
+  return res.json({ ok: true });
+});
+
+app.get('/api/admin/orders', requireAdmin, (req, res) => {
+  const statusFilter = String(req.query.status || '').trim();
+  const allOrders = getOrders();
+  const orders = statusFilter
+    ? allOrders.filter((o) => o.status === statusFilter)
+    : allOrders;
+
+  const summary = {
+    total: allOrders.length,
+    pending_payment: allOrders.filter((o) => o.status === 'pending_payment').length,
+    activated: allOrders.filter((o) => o.status === 'activated').length,
+    failed: allOrders.filter((o) => o.status === 'failed').length,
+    cancelled: allOrders.filter((o) => o.status === 'cancelled').length,
+    revenue: allOrders
+      .filter((o) => o.status === 'activated')
+      .reduce((sum, o) => sum + Number(o.amount || 0), 0),
+  };
+
+  return res.json({ orders, summary });
+});
+
+async function processOrderActivation(order, adminNote = '') {
+  if (order.status === 'activated') {
+    return order;
+  }
+
+  const combinedNote = [
+    order.os ? `OS:${order.os}` : '',
+    order.contact ? `LH:${order.contact}` : '',
+    order.note || adminNote || `Don:${order.orderCode}`,
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  try {
+    const result = await activateLocketGold({
+      username: order.username,
+      packageId: order.packageId,
+      note: combinedNote,
+    });
+
+    return updateOrder(order.orderCode, {
+      status: 'activated',
+      activationResult: result,
+      activationError: null,
+      activatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    updateOrder(order.orderCode, {
+      status: 'failed',
+      activationError: err.message,
+    });
+    throw err;
+  }
+}
+
+app.post('/api/admin/orders/:orderCode/approve', requireAdmin, async (req, res) => {
+  const order = findOrderByCode(req.params.orderCode);
+  if (!order) {
+    return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+  }
+  if (order.status === 'activated') {
+    return res.json({ order, alreadyActivated: true });
+  }
+
+  try {
+    const updated = await processOrderActivation(order, req.body?.note);
+    return res.json({ order: updated });
+  } catch (err) {
+    return res.status(502).json({
+      error: err.message || 'Kích hoạt thất bại trên hệ thống CTV.',
+      details: err.payload || null,
+    });
+  }
+});
+
+app.post('/api/admin/orders/:orderCode/reject', requireAdmin, (req, res) => {
+  const order = findOrderByCode(req.params.orderCode);
+  if (!order) {
+    return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+  }
+  if (order.status === 'activated') {
+    return res.status(400).json({ error: 'Đơn đã kích hoạt, không thể hủy.' });
+  }
+
+  const updated = updateOrder(order.orderCode, {
+    status: 'cancelled',
+    activationError: req.body?.reason || 'Đã hủy bởi quản trị viên',
+  });
+  return res.json({ order: updated });
+});
+
+app.get('/api/admin/packages', requireAdmin, (_req, res) => {
+  res.json({ packages: getRetailPackages() });
+});
+
+app.put('/api/admin/packages/:packageId', requireAdmin, (req, res) => {
+  const { packageId } = req.params;
+  const packages = getRetailPackages();
+  const idx = packages.findIndex((p) => p.packageId === packageId);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Không tìm thấy gói.' });
+  }
+
+  const { name, badge, price, originalPrice, active } = req.body || {};
+  packages[idx] = {
+    ...packages[idx],
+    ...(name !== undefined ? { name: String(name) } : {}),
+    ...(badge !== undefined ? { badge: String(badge) } : {}),
+    ...(price !== undefined ? { price: Math.max(0, Number(price)) } : {}),
+    ...(originalPrice !== undefined ? { originalPrice: Math.max(0, Number(originalPrice)) } : {}),
+    ...(active !== undefined ? { active: Boolean(active) } : {}),
+  };
+
+  saveRetailPackages(packages);
+  return res.json({ package: packages[idx] });
+});
+
+app.get('/api/admin/settings', requireAdmin, (_req, res) => {
+  res.json({ settings: getSettings() });
+});
+
+app.put('/api/admin/settings', requireAdmin, (req, res) => {
+  const { shopName, bankId, bankAccount, bankAccountName, supportZalo } = req.body || {};
+  const settings = saveSettings({
+    ...(shopName !== undefined ? { shopName: String(shopName).trim() } : {}),
+    ...(bankId !== undefined ? { bankId: String(bankId).trim().toUpperCase() } : {}),
+    ...(bankAccount !== undefined ? { bankAccount: String(bankAccount).trim() } : {}),
+    ...(bankAccountName !== undefined
+      ? { bankAccountName: String(bankAccountName).trim().toUpperCase() }
+      : {}),
+    ...(supportZalo !== undefined ? { supportZalo: String(supportZalo).trim() } : {}),
+  });
+  return res.json({ settings });
+});
+
+/**
+ * Webhook tùy chọn (SePay / Casso) để tự động duyệt đơn khi nhận chuyển khoản.
+ */
+app.post('/api/webhook/bank', async (req, res) => {
+  if (config.webhookSecret) {
+    const provided = req.headers['x-webhook-secret'] || req.query.secret;
+    if (provided !== config.webhookSecret) {
+      return res.status(401).json({ error: 'Invalid webhook secret' });
+    }
+  }
+
+  const content = String(
+    req.body?.content || req.body?.description || req.body?.transaction_content || ''
+  ).toUpperCase();
+  const amount = Number(req.body?.transferAmount || req.body?.amount || 0);
+
+  const match = content.match(/\bLG[A-F0-9]{6}\b/);
+  if (!match) {
+    return res.json({ ok: true, ignored: true, reason: 'No order code found' });
+  }
+
+  const order = findOrderByCode(match[0]);
+  if (!order || order.status === 'activated') {
+    return res.json({ ok: true, ignored: true, reason: 'Order missing or already activated' });
+  }
+
+  if (amount < order.amount) {
+    return res.json({ ok: true, ignored: true, reason: 'Insufficient transfer amount' });
+  }
+
+  try {
+    const updated = await processOrderActivation(order, 'Auto-approved via bank webhook');
+    return res.json({ ok: true, order: updated });
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err.message });
+  }
+});
+
+app.listen(config.port, () => {
+  console.log(`Locket Gold backend listening on http://localhost:${config.port}`);
+});
