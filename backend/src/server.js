@@ -23,6 +23,7 @@ import {
   fetchUpstreamPackages,
   normalizeLocketUsername,
 } from './ctvClient.js';
+import { createPayosPaymentLink, verifyPayosWebhookSignature } from './payos.js';
 
 const app = express();
 
@@ -480,18 +481,47 @@ app.post('/api/orders', async (req, res) => {
         )
       : [];
   const orderCode = generateOrderCode();
+  const payosOrderCode = Number(`${Date.now().toString().slice(-7)}${crypto.randomInt(10, 99)}`);
   const settings = getSettings();
-  const qrUrl = buildVietQrUrl({
+  let qrUrl = buildVietQrUrl({
     bankId: settings.bankId,
     bankAccount: settings.bankAccount,
     bankAccountName: settings.bankAccountName,
     amount: pkg.price,
     orderCode,
   });
+  let checkoutUrl = '';
+
+  const payosClientId = settings.payosClientId || config.payos.clientId;
+  const payosApiKey = settings.payosApiKey || config.payos.apiKey;
+  const payosChecksumKey = settings.payosChecksumKey || config.payos.checksumKey;
+
+  if (pkg.price > 0 && payosClientId && payosApiKey && payosChecksumKey) {
+    try {
+      const origin = `${req.protocol}://${req.get('host')}`;
+      const payosData = await createPayosPaymentLink({
+        clientId: payosClientId,
+        apiKey: payosApiKey,
+        checksumKey: payosChecksumKey,
+        orderCodeNum: payosOrderCode,
+        amount: pkg.price,
+        description: orderCode,
+        returnUrl: `${origin}/?order=${orderCode}`,
+        cancelUrl: `${origin}/?order=${orderCode}`,
+      });
+      checkoutUrl = payosData.checkoutUrl || '';
+      if (payosData.qrCode) {
+        qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(payosData.qrCode)}`;
+      }
+    } catch {
+      // Fallback sang VietQR nếu PayOS tạm lỗi
+    }
+  }
 
   const now = new Date().toISOString();
   const order = {
     orderCode,
+    payosOrderCode,
     userId: authUser.id,
     username,
     rawInput: String(locketInput || '').trim(),
@@ -510,6 +540,7 @@ app.post('/api/orders', async (req, res) => {
       bankAccountName: settings.bankAccountName,
       transferContent: orderCode,
       qrUrl,
+      checkoutUrl,
     },
     activationResult: null,
     activationError: null,
@@ -695,6 +726,9 @@ app.put('/api/admin/settings', requireAdmin, (req, res) => {
     supportZalo,
     googleClientId,
     webhookSecret,
+    payosClientId,
+    payosApiKey,
+    payosChecksumKey,
   } = req.body || {};
   const settings = saveSettings({
     ...(shopName !== undefined ? { shopName: String(shopName).trim() } : {}),
@@ -706,8 +740,51 @@ app.put('/api/admin/settings', requireAdmin, (req, res) => {
     ...(supportZalo !== undefined ? { supportZalo: String(supportZalo).trim() } : {}),
     ...(googleClientId !== undefined ? { googleClientId: String(googleClientId).trim() } : {}),
     ...(webhookSecret !== undefined ? { webhookSecret: String(webhookSecret).trim() } : {}),
+    ...(payosClientId !== undefined ? { payosClientId: String(payosClientId).trim() } : {}),
+    ...(payosApiKey !== undefined ? { payosApiKey: String(payosApiKey).trim() } : {}),
+    ...(payosChecksumKey !== undefined ? { payosChecksumKey: String(payosChecksumKey).trim() } : {}),
   });
   return res.json({ settings });
+});
+
+/**
+ * Webhook chính thức của PayOS (tự động xác thực chữ ký HMAC-SHA256 và nâng cấp ngay).
+ */
+app.post('/api/webhook/payos', async (req, res) => {
+  const settings = getSettings();
+  const checksumKey = settings.payosChecksumKey || config.payos.checksumKey || '';
+
+  if (checksumKey && !verifyPayosWebhookSignature(req.body, checksumKey)) {
+    return res.status(401).json({ error: 'Invalid PayOS webhook signature' });
+  }
+
+  const data = req.body?.data;
+  if (!data || (req.body?.code !== '00' && req.body?.success !== true)) {
+    return res.json({ ok: true, ignored: true });
+  }
+
+  const numericCode = Number(data.orderCode);
+  const desc = String(data.description || '').toUpperCase();
+  const match = desc.match(/\bLG[A-F0-9]{6}\b/);
+
+  const order =
+    getOrders().find((o) => o.payosOrderCode && Number(o.payosOrderCode) === numericCode) ||
+    (match ? findOrderByCode(match[0]) : null);
+
+  if (!order || order.status === 'activated') {
+    return res.json({ ok: true, ignored: true });
+  }
+
+  if (Number(data.amount || 0) < order.amount) {
+    return res.json({ ok: true, ignored: true, reason: 'Insufficient amount' });
+  }
+
+  try {
+    const updated = await processOrderActivation(order, 'Auto-approved via PayOS webhook');
+    return res.json({ ok: true, orderCode: updated.orderCode, activated: true });
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err.message });
+  }
 });
 
 /**

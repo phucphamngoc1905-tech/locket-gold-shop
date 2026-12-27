@@ -84,6 +84,9 @@ export function getSettings() {
     supportZalo: '',
     googleClientId: config.googleClientId,
     webhookSecret: config.webhookSecret,
+    payosClientId: config.payos.clientId,
+    payosApiKey: config.payos.apiKey,
+    payosChecksumKey: config.payos.checksumKey,
   });
 }
 

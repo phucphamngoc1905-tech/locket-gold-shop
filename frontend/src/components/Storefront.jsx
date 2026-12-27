@@ -840,6 +840,17 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
                         <div style={{ fontSize: 13, fontWeight: 700 }}>
                           Quét mã VietQR — Tự động điền đúng mã CK {order.orderCode}
                         </div>
+                        {order.payment?.checkoutUrl && (
+                          <a
+                            href={order.payment.checkoutUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-gold"
+                            style={{ marginTop: 10 }}
+                          >
+                            Mở trang thanh toán PayOS <ExternalLink size={14} />
+                          </a>
+                        )}
                       </div>
                     ) : (
                       <div className="alert alert-success">

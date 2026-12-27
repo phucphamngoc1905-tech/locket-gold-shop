@@ -492,12 +492,30 @@ export default function AdminDashboard() {
             />
           </div>
           <div className="field">
-            <label>Webhook Secret (SePay Apikey / Casso Secure-Token)</label>
+            <label>PayOS Client ID</label>
             <input
               className="input mono"
-              placeholder="Nhập mã bí mật để bảo vệ webhook tự động duyệt..."
-              value={settings.webhookSecret || ''}
-              onChange={(e) => setSettings({ ...settings, webhookSecret: e.target.value })}
+              placeholder="Client ID từ my.payos.vn..."
+              value={settings.payosClientId || ''}
+              onChange={(e) => setSettings({ ...settings, payosClientId: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>PayOS API Key</label>
+            <input
+              className="input mono"
+              placeholder="API Key từ my.payos.vn..."
+              value={settings.payosApiKey || ''}
+              onChange={(e) => setSettings({ ...settings, payosApiKey: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>PayOS Checksum Key</label>
+            <input
+              className="input mono"
+              placeholder="Checksum Key từ my.payos.vn..."
+              value={settings.payosChecksumKey || ''}
+              onChange={(e) => setSettings({ ...settings, payosChecksumKey: e.target.value })}
             />
           </div>
           <div
@@ -509,13 +527,13 @@ export default function AdminDashboard() {
               fontSize: 12.5,
             }}
           >
-            <strong style={{ color: 'var(--text)' }}>Tự động nâng cấp khi nhận tiền (SePay / Casso):</strong>
+            <strong style={{ color: 'var(--text)' }}>Webhook PayOS (miễn phí, tự động 100%):</strong>
             <div className="mono" style={{ marginTop: 6, color: 'var(--gold-strong)', wordBreak: 'break-all' }}>
-              {window.location.origin}/api/webhook/bank
+              {window.location.origin}/api/webhook/payos
             </div>
             <div style={{ marginTop: 6 }}>
-              Gắn URL này vào SePay hoặc Casso cho STK Techcombank. Khi khách chuyển khoản đúng mã{' '}
-              <code>LGxxxxxx</code> và đủ tiền, hệ thống sẽ tự động kích hoạt ngay.
+              Dán URL này vào mục Webhook trong Kênh thanh toán trên PayOS. Khi khách quét QR trả
+              tiền xong, hệ thống tự động nâng cấp Locket Gold và hiện link tải ngay.
             </div>
           </div>
           <button type="submit" className="btn btn-gold">

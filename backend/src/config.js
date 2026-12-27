@@ -14,6 +14,11 @@ export const config = {
     accountName: process.env.BANK_ACCOUNT_NAME || '',
   },
   webhookSecret: process.env.WEBHOOK_SECRET || '',
+  payos: {
+    clientId: process.env.PAYOS_CLIENT_ID || '',
+    apiKey: process.env.PAYOS_API_KEY || '',
+    checksumKey: process.env.PAYOS_CHECKSUM_KEY || '',
+  },
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',
   firebaseApiKey:
     process.env.FIREBASE_API_KEY || 'AIzaSyDPy8KNhV9JvgaTXu_A-rf4VYSHHdqFHN0',
