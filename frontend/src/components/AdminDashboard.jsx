@@ -121,8 +121,24 @@ export default function AdminDashboard() {
     e.preventDefault();
     setMessage({ type: '', text: '' });
     try {
-      await api.adminUpdateSettings(password, settings);
-      setMessage({ type: 'success', text: 'Đã lưu cấu hình VietQR & cửa hàng.' });
+      const data = await api.adminUpdateSettings(password, settings);
+      const whNote = data.telegramWebhookStatus
+        ? ` (Telegram Webhook: ${data.telegramWebhookStatus})`
+        : '';
+      setMessage({ type: 'success', text: `Đã lưu cấu hình VietQR & Bot${whNote}.` });
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  }
+
+  async function testTelegramGroups() {
+    setMessage({ type: '', text: '' });
+    try {
+      const data = await api.adminTestTelegram(password);
+      setMessage({
+        type: 'success',
+        text: `Kết quả gửi thử Telegram: ${JSON.stringify(data.results)}`,
+      });
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
     }
@@ -536,9 +552,50 @@ export default function AdminDashboard() {
               tiền xong, hệ thống tự động nâng cấp Locket Gold và hiện link tải ngay.
             </div>
           </div>
-          <button type="submit" className="btn btn-gold">
-            <Save size={15} /> Lưu cấu hình
-          </button>
+          <div className="field">
+            <label>Telegram Bot Token (từ @BotFather)</label>
+            <input
+              className="input mono"
+              placeholder="123456789:AAH..."
+              value={settings.telegramBotToken || ''}
+              onChange={(e) => setSettings({ ...settings, telegramBotToken: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>Nhóm 1 — Chat ID Nhận thông tin đơn mới</label>
+            <input
+              className="input mono"
+              placeholder="-100..."
+              value={settings.telegramOrderChatId || ''}
+              onChange={(e) => setSettings({ ...settings, telegramOrderChatId: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>Nhóm 2 — Chat ID Nhận xác nhận tiền về</label>
+            <input
+              className="input mono"
+              placeholder="-100..."
+              value={settings.telegramPaymentChatId || ''}
+              onChange={(e) => setSettings({ ...settings, telegramPaymentChatId: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>Nhóm 3 — Chat ID Duyệt nâng cấp (có nút Duyệt / Hủy)</label>
+            <input
+              className="input mono"
+              placeholder="-100..."
+              value={settings.telegramApproveChatId || ''}
+              onChange={(e) => setSettings({ ...settings, telegramApproveChatId: e.target.value })}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button type="submit" className="btn btn-gold">
+              <Save size={15} /> Lưu cấu hình
+            </button>
+            <button type="button" className="btn" onClick={testTelegramGroups}>
+              Gửi tin nhắn thử 3 nhóm Telegram
+            </button>
+          </div>
         </form>
       )}
     </div>

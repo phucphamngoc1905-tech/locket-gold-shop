@@ -87,6 +87,10 @@ export function getSettings() {
     payosClientId: config.payos.clientId,
     payosApiKey: config.payos.apiKey,
     payosChecksumKey: config.payos.checksumKey,
+    telegramBotToken: config.telegram.botToken,
+    telegramOrderChatId: config.telegram.orderChatId,
+    telegramPaymentChatId: config.telegram.paymentChatId,
+    telegramApproveChatId: config.telegram.approveChatId,
   });
 }
 
