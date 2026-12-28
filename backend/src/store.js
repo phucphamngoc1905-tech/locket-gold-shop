@@ -273,42 +273,70 @@ function isFinitePackage(days) {
   return days !== null && days !== undefined && Number(days) > 0;
 }
 
-function isLifetimeOrderActive(order, now = Date.now()) {
-  if (Number(order.days || 0) > 0) return false;
-  if (order.status === 'activated' || order.status === 'paid_pending_activation') return true;
-  return (
-    order.status === 'pending_payment' &&
-    (!order.paymentExpiresAt || new Date(order.paymentExpiresAt).getTime() > now)
-  );
+function isPlanCurrentlyBlocking(order, now = Date.now()) {
+  if (order.status === 'paid_pending_activation') return true;
+  if (order.status === 'pending_payment') {
+    return !order.paymentExpiresAt || new Date(order.paymentExpiresAt).getTime() > now;
+  }
+  if (order.status !== 'activated') return false;
+  if (!isFinitePackage(order.days) || !order.expiresAt) return true;
+
+  const expiryTime = new Date(order.expiresAt).getTime();
+  return !Number.isFinite(expiryTime) || expiryTime > now;
 }
 
-export async function hasLifetimeOrder({ username }) {
-  const cleanUsername = String(username || '').trim().toLowerCase();
-  if (!cleanUsername) return false;
+function summarizeActivePlanLimits(activeOrders) {
+  const finiteDays = activeOrders
+    .map((order) => Number(order.days))
+    .filter((days) => Number.isFinite(days) && days > 0);
+  return {
+    hasActivePlan: activeOrders.length > 0,
+    hasLifetime: activeOrders.some((order) => !isFinitePackage(order.days)),
+    maxDays: finiteDays.length > 0 ? Math.max(...finiteDays) : 0,
+  };
+}
 
-  if (isDatabaseConfigured()) {
-    const { rows } = await getPool().query(
-      `SELECT 1 FROM orders
-       WHERE LOWER(username) = $1
-         AND COALESCE(days, 0) <= 0
-         AND (
-           status IN ('activated', 'paid_pending_activation')
-           OR (
-             status = 'pending_payment'
-             AND (payment_expires_at IS NULL OR payment_expires_at > NOW())
+function summarizePlanLimits(orders) {
+  return summarizeActivePlanLimits(orders.filter((order) => isPlanCurrentlyBlocking(order)));
+}
+
+async function getLocketPlanLimitsFromQueryable(queryable, cleanUsername) {
+  const { rows } = await queryable.query(
+    `SELECT days
+     FROM orders
+     WHERE LOWER(username) = $1
+       AND (
+         status = 'paid_pending_activation'
+         OR (
+           status = 'pending_payment'
+           AND (payment_expires_at IS NULL OR payment_expires_at > NOW())
+         )
+         OR (
+           status = 'activated'
+           AND (
+             COALESCE(days, 0) <= 0
+             OR expires_at IS NULL
+             OR expires_at > NOW()
            )
          )
-       LIMIT 1`,
-      [cleanUsername]
-    );
-    return rows.length > 0;
+       )`,
+    [cleanUsername]
+  );
+  return summarizeActivePlanLimits(rows);
+}
+
+export async function getLocketPlanLimits({ username }) {
+  const cleanUsername = String(username || '').trim().toLowerCase();
+  if (!cleanUsername) return { hasActivePlan: false, hasLifetime: false, maxDays: 0 };
+
+  if (isDatabaseConfigured()) {
+    return getLocketPlanLimitsFromQueryable(getPool(), cleanUsername);
   }
 
-  return readJson(ORDERS_FILE, []).some(
-    (order) =>
-      String(order.username || '').trim().toLowerCase() === cleanUsername &&
-      isLifetimeOrderActive(order)
+  const orders = readJson(ORDERS_FILE, []).filter(
+    (order) => String(order.username || '').trim().toLowerCase() === cleanUsername
   );
+  return summarizePlanLimits(orders);
 }
 
 export class OrderRestrictionError extends Error {
@@ -339,24 +367,13 @@ async function enforceOrderRestrictions(queryable, order) {
   }
 
   if (isFinitePackage(order.days)) {
-    const { rows } = await queryable.query(
-      `SELECT 1 FROM orders
-       WHERE LOWER(username) = $1
-         AND COALESCE(days, 0) <= 0
-         AND (
-           status IN ('activated', 'paid_pending_activation')
-           OR (
-             status = 'pending_payment'
-             AND (payment_expires_at IS NULL OR payment_expires_at > NOW())
-           )
-         )
-       LIMIT 1`,
-      [cleanUsername]
-    );
-    if (rows.length > 0) {
+    const limits = await getLocketPlanLimitsFromQueryable(queryable, cleanUsername);
+    if (limits.hasLifetime || limits.maxDays > Number(order.days)) {
       throw new OrderRestrictionError(
-        'LIFETIME_PLAN_RESTRICTION',
-        'Tài khoản Locket này đã có gói vĩnh viễn, nên không thể đăng ký gói có thời hạn ngắn hơn.'
+        'PACKAGE_DURATION_RESTRICTION',
+        limits.hasLifetime
+          ? 'Tài khoản Locket này đang có gói vĩnh viễn, nên không thể đăng ký gói có thời hạn.'
+          : `Tài khoản Locket này đang có gói ${limits.maxDays} ngày, nên không thể đăng ký gói có thời hạn ngắn hơn.`
       );
     }
   }
@@ -432,6 +449,9 @@ export async function createOrder(order) {
 
   const orders = readJson(ORDERS_FILE, []);
   const cleanUsername = String(order.username || '').trim().toLowerCase();
+  const currentLimits = summarizePlanLimits(
+    orders.filter((entry) => String(entry.username || '').trim().toLowerCase() === cleanUsername)
+  );
   if (
     order.packageId === 'trial' &&
     orders.some(
@@ -447,15 +467,13 @@ export async function createOrder(order) {
   }
   if (
     isFinitePackage(order.days) &&
-    orders.some(
-      (entry) =>
-        String(entry.username || '').trim().toLowerCase() === cleanUsername &&
-        isLifetimeOrderActive(entry)
-    )
+    (currentLimits.hasLifetime || currentLimits.maxDays > Number(order.days))
   ) {
     throw new OrderRestrictionError(
-      'LIFETIME_PLAN_RESTRICTION',
-      'Tài khoản Locket này đã có gói vĩnh viễn, nên không thể đăng ký gói có thời hạn ngắn hơn.'
+      'PACKAGE_DURATION_RESTRICTION',
+      currentLimits.hasLifetime
+        ? 'Tài khoản Locket này đang có gói vĩnh viễn, nên không thể đăng ký gói có thời hạn.'
+        : `Tài khoản Locket này đang có gói ${currentLimits.maxDays} ngày, nên không thể đăng ký gói có thời hạn ngắn hơn.`
     );
   }
   orders.unshift(order);
