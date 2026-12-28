@@ -372,6 +372,12 @@ export default function Storefront({
     if (currentPackageEligibility.lifetimeOrder && Number(pkg.days || 0) > 0) {
       return 'Tài khoản Locket này đã có gói vĩnh viễn nên không thể đăng ký gói có thời hạn.';
     }
+    if (
+      Number(pkg.days || 0) > 0 &&
+      Number(currentPackageEligibility.maxActiveDays || 0) > Number(pkg.days)
+    ) {
+      return `Tài khoản Locket này đang có gói ${currentPackageEligibility.maxActiveDays} ngày nên không thể đăng ký gói có thời hạn ngắn hơn.`;
+    }
     if (pkg.packageId === 'trial' && currentPackageEligibility.trialUsed) {
       return 'Mỗi tài khoản Locket chỉ được đăng ký gói dùng thử một lần.';
     }
@@ -851,9 +857,19 @@ export default function Storefront({
                 Tài khoản Locket này đã có gói vĩnh viễn. Các gói có thời hạn ngắn hơn đã bị khóa.
               </div>
             )}
+            {currentPackageEligibility?.maxActiveDays > 0 &&
+              !currentPackageEligibility?.lifetimeOrder && (
+                <div className="alert" style={{ marginTop: 12 }}>
+                  Tài khoản Locket này đang có gói {currentPackageEligibility.maxActiveDays} ngày.
+                  Bạn có thể chọn gói có thời hạn bằng hoặc dài hơn.
+                </div>
+              )}
             {currentPackageEligibility?.trialUsed && !currentPackageEligibility?.lifetimeOrder && (
               <div className="alert" style={{ marginTop: 12 }}>
-                Tài khoản Locket này đã dùng gói thử. Bạn vẫn có thể chọn các gói khác.
+                Tài khoản Locket này đã dùng gói thử.{' '}
+                {currentPackageEligibility.maxActiveDays > 0
+                  ? 'Bạn vẫn có thể chọn gói có thời hạn bằng hoặc dài hơn gói đang dùng.'
+                  : 'Bạn vẫn có thể chọn các gói khác.'}
               </div>
             )}
           </div>
