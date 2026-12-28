@@ -11,6 +11,7 @@ import {
   addWebhookLog,
   createOrder,
   createUser,
+  decrementCouponUsage,
   deleteCoupon,
   expireStaleOrders,
   findCouponByCode,
@@ -24,6 +25,7 @@ import {
   getRetailPackages,
   getSettings,
   getWebhookLogs,
+  hasLifetimeOrder,
   hasUsedFreeTrial,
   incrementCouponUsage,
   saveRetailPackages,
@@ -737,6 +739,35 @@ app.get(
   })
 );
 
+app.get(
+  '/api/orders/eligibility',
+  lookupLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = await getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập để kiểm tra điều kiện đăng ký gói.' });
+    }
+
+    const username = normalizeLocketUsername(req.query.username);
+    if (!username || !/^[a-zA-Z0-9._]{2,40}$/.test(username)) {
+      return res.status(400).json({ error: 'Vui lòng nhập username Locket hợp lệ.' });
+    }
+
+    await expireStaleOrders();
+    const [trialUsed, lifetimeOrder] = await Promise.all([
+      hasUsedFreeTrial({ username }),
+      hasLifetimeOrder({ username }),
+    ]);
+    return res.json({
+      eligibility: {
+        username: username.toLowerCase(),
+        trialUsed,
+        lifetimeOrder,
+      },
+    });
+  })
+);
+
 // ---------- Orders ----------
 
 const VALID_MITM_APPS = new Set([
@@ -787,17 +818,17 @@ app.post(
 
     const originalAmount = Number(pkg.price || 0);
 
-    // Kiểm tra chống lạm dụng gói dùng thử 0đ (theo cả tài khoản lẫn username Locket)
-    if (originalAmount === 0) {
-      const alreadyTried = await hasUsedFreeTrial({
-        userId: authUser.id,
-        username,
+    // Trial is limited per Locket username, while other packages remain available after trial.
+    if (pkg.packageId === 'trial' && await hasUsedFreeTrial({ username })) {
+      return res.status(409).json({
+        error: 'Tài khoản Locket này đã sử dụng gói dùng thử. Mỗi tài khoản Locket chỉ được đăng ký gói dùng thử một lần.',
       });
-      if (alreadyTried) {
-        return res.status(400).json({
-          error: 'Tài khoản hoặc username Locket này đã sử dụng gói dùng thử miễn phí.',
-        });
-      }
+    }
+
+    if (Number(pkg.days || 0) > 0 && await hasLifetimeOrder({ username })) {
+      return res.status(409).json({
+        error: 'Tài khoản Locket này đã có gói vĩnh viễn, nên không thể đăng ký gói có thời hạn ngắn hơn.',
+      });
     }
 
     // Áp dụng mã giảm giá (nếu có)
@@ -913,7 +944,19 @@ app.post(
       paymentExpiresAt,
     };
 
-    await createOrder(order);
+    try {
+      await createOrder(order);
+    } catch (err) {
+      if (appliedCouponCode) {
+        await decrementCouponUsage(appliedCouponCode).catch((couponErr) => {
+          console.error('[COUPON] Failed to roll back usage after order restriction:', couponErr.message);
+        });
+      }
+      if (err?.code === 'TRIAL_ALREADY_USED' || err?.code === 'LIFETIME_PLAN_RESTRICTION') {
+        return res.status(409).json({ error: err.message });
+      }
+      throw err;
+    }
 
     notifyAdminAsync(settings, {
       title: `🛒 Đơn hàng mới #${order.orderCode}`,
@@ -998,6 +1041,12 @@ async function processOrderActivation(order, options = {}) {
     const latest = await findOrderByCode(code);
     if (latest?.status === 'activated') {
       return latest;
+    }
+
+    if (Number(order.days || 0) > 0 && await hasLifetimeOrder({ username: order.username })) {
+      throw new Error(
+        'Tài khoản Locket này đã có gói vĩnh viễn, nên không thể kích hoạt gói có thời hạn ngắn hơn.'
+      );
     }
 
     const paidAt = latest?.paidAt || (paid ? new Date().toISOString() : null);

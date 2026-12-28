@@ -36,6 +36,10 @@ export const api = {
   getShopInfo: () => request('/api/shop-info'),
   getAuthConfig: () => request('/api/auth/config'),
   getPackages: () => request('/api/packages'),
+  getOrderEligibility: (username, token = '') =>
+    request(`/api/orders/eligibility?username=${encodeURIComponent(username)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }),
   checkLocketProfile: (input) =>
     request(`/api/locket/check?input=${encodeURIComponent(input)}`),
   validateCoupon: (code, packageId) =>
