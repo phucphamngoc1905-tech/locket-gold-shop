@@ -6,4 +6,6 @@ backend/data/orders.json
 backend/data/settings.json
 backend/data/packages.json
 backend/data/users.json
+backend/data/coupons.json
+backend/data/webhook_logs.json
 .DS_Store

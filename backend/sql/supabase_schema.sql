@@ -1,5 +1,5 @@
 -- Supabase PostgreSQL schema for Locket Gold Store
--- Run in Supabase SQL Editor (optional — backend also creates tables automatically on startup when DATABASE_URL is set).
+-- Run in Supabase SQL Editor (optional — backend also creates/migrates tables automatically on startup when DATABASE_URL is set).
 
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS packages (
   days INTEGER,
   price INTEGER NOT NULL DEFAULT 0,
   original_price INTEGER NOT NULL DEFAULT 0,
+  cost_price INTEGER NOT NULL DEFAULT 0,
   features JSONB NOT NULL DEFAULT '[]'::jsonb,
   active BOOLEAN NOT NULL DEFAULT TRUE,
   sort_order INTEGER NOT NULL DEFAULT 0,
@@ -35,7 +36,11 @@ CREATE TABLE IF NOT EXISTS orders (
   package_id TEXT NOT NULL,
   package_name TEXT NOT NULL,
   days INTEGER,
+  original_amount INTEGER NOT NULL DEFAULT 0,
+  coupon_code TEXT,
+  discount_amount INTEGER NOT NULL DEFAULT 0,
   amount INTEGER NOT NULL DEFAULT 0,
+  cost_price INTEGER NOT NULL DEFAULT 0,
   os TEXT NOT NULL DEFAULT 'ios',
   mitm_apps JSONB NOT NULL DEFAULT '[]'::jsonb,
   contact TEXT NOT NULL DEFAULT '',
@@ -44,16 +49,58 @@ CREATE TABLE IF NOT EXISTS orders (
   payment JSONB NOT NULL DEFAULT '{}'::jsonb,
   activation_result JSONB,
   activation_error TEXT,
+  retry_count INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  activated_at TIMESTAMPTZ
+  paid_at TIMESTAMPTZ,
+  activated_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ,
+  payment_expires_at TIMESTAMPTZ
 );
+
+-- Safe migrations for existing deployments
+ALTER TABLE packages ADD COLUMN IF NOT EXISTS cost_price INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS original_amount INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS coupon_code TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount_amount INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS cost_price INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_expires_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_username ON orders(LOWER(username));
 CREATE INDEX IF NOT EXISTS idx_orders_payos_code ON orders(payos_order_code) WHERE payos_order_code IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS coupons (
+  code TEXT PRIMARY KEY,
+  type TEXT NOT NULL DEFAULT 'fixed',
+  value INTEGER NOT NULL DEFAULT 0,
+  max_discount INTEGER,
+  min_amount INTEGER NOT NULL DEFAULT 0,
+  max_uses INTEGER,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS webhook_logs (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  order_code TEXT,
+  amount INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_logs_created_at ON webhook_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_webhook_logs_order_code ON webhook_logs(order_code) WHERE order_code IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -66,14 +113,16 @@ CREATE TABLE IF NOT EXISTS settings (
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE packages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE coupons ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webhook_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
 
 -- Default retail packages seed
-INSERT INTO packages (package_id, name, badge, days, price, original_price, features, active, sort_order)
+INSERT INTO packages (package_id, name, badge, days, price, original_price, cost_price, features, active, sort_order)
 VALUES
-  ('trial', 'Gói dùng thử', 'Miễn phí', 5, 0, 10000, '["Trải nghiệm đầy đủ Locket Gold","Hỗ trợ iOS & Android","Kích hoạt nhanh chóng"]'::jsonb, TRUE, 0),
-  ('3_month', 'Locket Gold 3 Tháng', 'Bán chạy', 90, 15000, 199000, '["Đầy đủ tính năng Gold & Photobooth","Không giới hạn AI & Filter","Hỗ trợ cài đặt 1-1"]'::jsonb, TRUE, 1),
-  ('ctv_pkg_1797701604', 'Locket Gold 6 Tháng', 'Tiết kiệm', 180, 30000, 299000, '["Sử dụng ổn định 180 ngày","Cập nhật filter & nhãn dán mới","Bảo hành trọn gói"]'::jsonb, TRUE, 2),
-  ('1_year', 'Locket Gold 1 Năm', 'Ưu đãi lớn', 365, 50000, 399000, '["Trọn vẹn 365 ngày Locket Gold","Ưu tiên hỗ trợ kỹ thuật","Đổi máy miễn phí 1 lần"]'::jsonb, TRUE, 3),
-  ('lifetime', 'Locket Gold Vĩnh Viễn', 'VIP Trọn Đời', NULL, 100000, 599000, '["Dùng vĩnh viễn không gia hạn","Mở khóa toàn bộ tính năng VIP","Hỗ trợ trọn đời"]'::jsonb, TRUE, 4)
+  ('trial', 'Gói dùng thử', 'Miễn phí', 5, 0, 10000, 0, '["Trải nghiệm đầy đủ Locket Gold","Hỗ trợ iOS & Android","Kích hoạt nhanh chóng"]'::jsonb, TRUE, 0),
+  ('3_month', 'Locket Gold 3 Tháng', 'Bán chạy', 90, 15000, 199000, 0, '["Đầy đủ tính năng Gold & Photobooth","Không giới hạn AI & Filter","Hỗ trợ cài đặt 1-1"]'::jsonb, TRUE, 1),
+  ('ctv_pkg_1797701604', 'Locket Gold 6 Tháng', 'Tiết kiệm', 180, 30000, 299000, 0, '["Sử dụng ổn định 180 ngày","Cập nhật filter & nhãn dán mới","Bảo hành trọn gói"]'::jsonb, TRUE, 2),
+  ('1_year', 'Locket Gold 1 Năm', 'Ưu đãi lớn', 365, 50000, 399000, 0, '["Trọn vẹn 365 ngày Locket Gold","Ưu tiên hỗ trợ kỹ thuật","Đổi máy miễn phí 1 lần"]'::jsonb, TRUE, 3),
+  ('lifetime', 'Locket Gold Vĩnh Viễn', 'VIP Trọn Đời', NULL, 100000, 599000, 0, '["Dùng vĩnh viễn không gia hạn","Mở khóa toàn bộ tính năng VIP","Hỗ trợ trọn đời"]'::jsonb, TRUE, 4)
 ON CONFLICT (package_id) DO NOTHING;

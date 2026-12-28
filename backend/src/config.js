@@ -29,6 +29,7 @@ export const config = {
     secretKey: process.env.ESMS_SECRET_KEY || '',
     brandname: process.env.ESMS_BRANDNAME || 'Baotrixemay',
   },
+  discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || '',
 };
 
 /**

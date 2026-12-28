@@ -1,46 +1,85 @@
 import { useEffect, useState } from 'react';
 import {
+  Bell,
   CheckCircle2,
+  Download,
   Lock,
   LogOut,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Save,
+  Search,
   Settings,
   Tag,
+  Ticket,
+  Trash2,
+  Webhook,
   XCircle,
 } from 'lucide-react';
 import { api, formatVnd } from '../api';
 
+const EMPTY_COUPON = {
+  code: '',
+  type: 'fixed',
+  value: 5000,
+  maxDiscount: '',
+  minAmount: 0,
+  maxUses: '',
+  expiresAt: '',
+  active: true,
+};
+
 export default function AdminDashboard() {
-  const [password, setPassword] = useState(() => sessionStorage.getItem('lg_admin_pw') || '');
+  const [token, setToken] = useState(() => sessionStorage.getItem('lg_admin_token') || '');
   const [pwInput, setPwInput] = useState('');
-  const [authed, setAuthed] = useState(Boolean(sessionStorage.getItem('lg_admin_pw')));
+  const [authed, setAuthed] = useState(Boolean(sessionStorage.getItem('lg_admin_token')));
 
   const [tab, setTab] = useState('orders');
   const [statusFilter, setStatusFilter] = useState('');
+  const [searchQ, setSearchQ] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
   const [orders, setOrders] = useState([]);
   const [summary, setSummary] = useState({});
   const [packages, setPackages] = useState([]);
+  const [coupons, setCoupons] = useState([]);
+  const [couponForm, setCouponForm] = useState(EMPTY_COUPON);
+  const [webhookLogs, setWebhookLogs] = useState([]);
+  const [whStatus, setWhStatus] = useState('');
+  const [whOrderCode, setWhOrderCode] = useState('');
   const [settings, setSettings] = useState(null);
 
   const [loading, setLoading] = useState(false);
   const [busyCode, setBusyCode] = useState('');
+  const [testingAlert, setTestingAlert] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
 
-  async function loadAll(pw = password) {
+  async function loadAll(tok = token) {
+    if (!tok) return;
     setLoading(true);
     try {
-      const [ordersData, pkgsData, settingsData] = await Promise.all([
-        api.adminGetOrders(pw, statusFilter),
-        api.adminGetPackages(pw),
-        api.adminGetSettings(pw),
+      const [ordersData, pkgsData, couponsData, logsData, settingsData] = await Promise.all([
+        api.adminGetOrders(tok, {
+          status: statusFilter,
+          q: searchQ,
+          from: dateFrom,
+          to: dateTo,
+        }),
+        api.adminGetPackages(tok),
+        api.adminGetCoupons(tok),
+        api.adminGetWebhookLogs(tok, { status: whStatus, orderCode: whOrderCode }),
+        api.adminGetSettings(tok),
       ]);
       setOrders(ordersData.orders || []);
       setSummary(ordersData.summary || {});
       setPackages(pkgsData.packages || []);
+      setCoupons(couponsData.coupons || []);
+      setWebhookLogs(logsData.logs || []);
       setSettings(settingsData.settings || {});
     } catch (err) {
-      if (err.status === 401 || err.message.includes('mật khẩu')) {
+      if (err.status === 401 || err.message.includes('hết hạn') || err.message.includes('mật khẩu')) {
         handleLogout();
       }
       setMessage({ type: 'error', text: err.message });
@@ -53,15 +92,18 @@ export default function AdminDashboard() {
     if (authed) {
       loadAll();
     }
-  }, [authed, statusFilter]);
+  }, [authed, statusFilter, whStatus]);
 
   async function handleLogin(e) {
     e.preventDefault();
     setMessage({ type: '', text: '' });
     try {
-      await api.adminLogin(pwInput);
-      sessionStorage.setItem('lg_admin_pw', pwInput);
-      setPassword(pwInput);
+      const data = await api.adminLogin(pwInput);
+      const adminToken = data.token;
+      sessionStorage.removeItem('lg_admin_pw');
+      sessionStorage.setItem('lg_admin_token', adminToken);
+      setToken(adminToken);
+      setPwInput('');
       setAuthed(true);
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
@@ -69,8 +111,9 @@ export default function AdminDashboard() {
   }
 
   function handleLogout() {
+    sessionStorage.removeItem('lg_admin_token');
     sessionStorage.removeItem('lg_admin_pw');
-    setPassword('');
+    setToken('');
     setAuthed(false);
   }
 
@@ -78,10 +121,10 @@ export default function AdminDashboard() {
     setBusyCode(orderCode);
     setMessage({ type: '', text: '' });
     try {
-      await api.adminApproveOrder(password, orderCode);
+      await api.adminApproveOrder(token, orderCode);
       setMessage({
         type: 'success',
-        text: `Đã duyệt đơn ${orderCode} và kích hoạt thành công trên triutheis.id.vn!`,
+        text: `Đã duyệt đơn ${orderCode} và kích hoạt thành công!`,
       });
       await loadAll();
     } catch (err) {
@@ -92,11 +135,29 @@ export default function AdminDashboard() {
     }
   }
 
+  async function retryOrder(orderCode) {
+    setBusyCode(orderCode);
+    setMessage({ type: '', text: '' });
+    try {
+      await api.adminRetryOrder(token, orderCode);
+      setMessage({
+        type: 'success',
+        text: `Đã kích hoạt lại đơn ${orderCode} thành công!`,
+      });
+      await loadAll();
+    } catch (err) {
+      setMessage({ type: 'error', text: `Thử lại đơn ${orderCode} thất bại: ${err.message}` });
+      await loadAll();
+    } finally {
+      setBusyCode('');
+    }
+  }
+
   async function rejectOrder(orderCode) {
     setBusyCode(orderCode);
     setMessage({ type: '', text: '' });
     try {
-      await api.adminRejectOrder(password, orderCode, 'Hủy bởi Admin');
+      await api.adminRejectOrder(token, orderCode, 'Hủy bởi Admin');
       setMessage({ type: 'success', text: `Đã hủy đơn ${orderCode}.` });
       await loadAll();
     } catch (err) {
@@ -106,11 +167,67 @@ export default function AdminDashboard() {
     }
   }
 
+  async function exportCsv() {
+    setMessage({ type: '', text: '' });
+    try {
+      const blob = await api.adminExportOrdersCsv(token, {
+        status: statusFilter,
+        q: searchQ,
+        from: dateFrom,
+        to: dateTo,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `locket-gold-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  }
+
   async function savePackage(pkg) {
     setMessage({ type: '', text: '' });
     try {
-      await api.adminUpdatePackage(password, pkg.packageId, pkg);
+      await api.adminUpdatePackage(token, pkg.packageId, pkg);
       setMessage({ type: 'success', text: `Đã cập nhật gói ${pkg.name}.` });
+      await loadAll();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  }
+
+  async function saveCoupon(e) {
+    e.preventDefault();
+    setMessage({ type: '', text: '' });
+    try {
+      await api.adminSaveCoupon(token, couponForm);
+      setMessage({ type: 'success', text: `Đã lưu mã giảm giá ${couponForm.code.toUpperCase()}.` });
+      setCouponForm(EMPTY_COUPON);
+      await loadAll();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  }
+
+  async function toggleCoupon(coupon) {
+    setMessage({ type: '', text: '' });
+    try {
+      await api.adminUpdateCoupon(token, coupon.code, { active: !coupon.active });
+      await loadAll();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  }
+
+  async function removeCoupon(code) {
+    setMessage({ type: '', text: '' });
+    try {
+      await api.adminDeleteCoupon(token, code);
+      setMessage({ type: 'success', text: `Đã xóa mã ${code}.` });
       await loadAll();
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
@@ -121,10 +238,23 @@ export default function AdminDashboard() {
     e.preventDefault();
     setMessage({ type: '', text: '' });
     try {
-      await api.adminUpdateSettings(password, settings);
-      setMessage({ type: 'success', text: 'Đã lưu cấu hình VietQR & SePay.' });
+      await api.adminUpdateSettings(token, settings);
+      setMessage({ type: 'success', text: 'Đã lưu cấu hình cửa hàng, VietQR, PayOS & thông báo.' });
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
+    }
+  }
+
+  async function testAlert() {
+    setTestingAlert(true);
+    setMessage({ type: '', text: '' });
+    try {
+      await api.adminTestAlert(token, settings?.discordWebhookUrl || '');
+      setMessage({ type: 'success', text: 'Đã gửi thông báo thử thành công!' });
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setTestingAlert(false);
     }
   }
 
@@ -150,6 +280,9 @@ export default function AdminDashboard() {
           <button type="submit" className="btn btn-gold" style={{ width: '100%' }}>
             Đăng nhập
           </button>
+          <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--muted)' }}>
+            Phiên đăng nhập sử dụng token ký số có thời hạn 24 giờ (không lưu mật khẩu thô).
+          </p>
         </form>
       </div>
     );
@@ -182,10 +315,22 @@ export default function AdminDashboard() {
             <Tag size={15} /> Bảng giá
           </button>
           <button
+            className={`btn ${tab === 'coupons' ? 'btn-gold' : ''}`}
+            onClick={() => setTab('coupons')}
+          >
+            <Ticket size={15} /> Voucher ({coupons.length})
+          </button>
+          <button
+            className={`btn ${tab === 'webhooks' ? 'btn-gold' : ''}`}
+            onClick={() => setTab('webhooks')}
+          >
+            <Webhook size={15} /> Nhật ký Webhook
+          </button>
+          <button
             className={`btn ${tab === 'settings' ? 'btn-gold' : ''}`}
             onClick={() => setTab('settings')}
           >
-            <Settings size={15} /> Cài đặt VietQR
+            <Settings size={15} /> Cài đặt
           </button>
           <button className="btn" onClick={() => loadAll()} disabled={loading}>
             <RefreshCw size={15} /> Làm mới
@@ -204,46 +349,65 @@ export default function AdminDashboard() {
 
       <div className="stats-grid">
         <div className="stat-card">
-          <div className="stat-label">Chờ thanh toán</div>
+          <div className="stat-label">Chờ thanh toán / Hết hạn</div>
           <div className="stat-value" style={{ color: '#fbbf24' }}>
             {summary.pending_payment || 0}
           </div>
+          <div className="stats-sub">Hết hạn: {summary.expired || 0} • Hủy: {summary.cancelled || 0}</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">Cần Retry (đã thu) / Lỗi</div>
+          <div className="stat-value" style={{ color: '#fb923c' }}>
+            {summary.paid_pending_activation || 0}
+          </div>
+          <div className="stats-sub">Lỗi chưa thu: {summary.failed || 0}</div>
         </div>
         <div className="stat-card">
           <div className="stat-label">Đã kích hoạt</div>
           <div className="stat-value" style={{ color: '#4ade80' }}>
             {summary.activated || 0}
           </div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Lỗi kích hoạt</div>
-          <div className="stat-value" style={{ color: '#f87171' }}>
-            {summary.failed || 0}
+          <div className="stats-sub">
+            7 ngày: {formatVnd(summary.revenue7d || 0)} • 30 ngày: {formatVnd(summary.revenue30d || 0)}
           </div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">Doanh thu đã duyệt</div>
-          <div className="stat-value" style={{ color: 'var(--gold-strong)' }}>
+          <div className="stat-label">Doanh thu / Lợi nhuận</div>
+          <div className="stat-value" style={{ color: 'var(--gold-strong)', fontSize: 19 }}>
             {formatVnd(summary.revenue || 0)}
+          </div>
+          <div className="stats-sub">
+            Lãi ròng: <strong style={{ color: '#4ade80' }}>{formatVnd(summary.profit || 0)}</strong> (Vốn:{' '}
+            {formatVnd(summary.cost || 0)}) • Hôm nay: {formatVnd(summary.revenueToday || 0)}
           </div>
         </div>
       </div>
 
       {tab === 'orders' && (
         <div className="card">
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: 14,
-              gap: 10,
-              flexWrap: 'wrap',
-            }}
-          >
-            <h2 className="section-title" style={{ margin: 0 }}>
+          <div className="admin-toolbar">
+            <h2 className="section-title" style={{ margin: 0, marginRight: 'auto' }}>
               Danh sách đơn hàng
             </h2>
+            <button type="button" className="btn" onClick={exportCsv}>
+              <Download size={15} /> Xuất CSV
+            </button>
+          </div>
+
+          <form
+            className="admin-toolbar"
+            onSubmit={(e) => {
+              e.preventDefault();
+              loadAll();
+            }}
+          >
+            <input
+              className="input"
+              style={{ flex: 1, minWidth: 200 }}
+              placeholder="Tìm mã đơn, @username, SĐT, mã voucher..."
+              value={searchQ}
+              onChange={(e) => setSearchQ(e.target.value)}
+            />
             <select
               className="input"
               style={{ width: 200 }}
@@ -252,11 +416,32 @@ export default function AdminDashboard() {
             >
               <option value="">Tất cả trạng thái</option>
               <option value="pending_payment">Chờ thanh toán</option>
+              <option value="paid_pending_activation">Đã thu • Cần Retry</option>
               <option value="activated">Đã kích hoạt</option>
               <option value="failed">Lỗi kích hoạt</option>
+              <option value="expired">Hết hạn thanh toán</option>
               <option value="cancelled">Đã hủy</option>
             </select>
-          </div>
+            <input
+              type="date"
+              className="input"
+              style={{ width: 150 }}
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              title="Từ ngày"
+            />
+            <input
+              type="date"
+              className="input"
+              style={{ width: 150 }}
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              title="Đến ngày"
+            />
+            <button type="submit" className="btn btn-gold">
+              <Search size={14} /> Lọc
+            </button>
+          </form>
 
           <div className="table-wrap">
             <table>
@@ -265,7 +450,7 @@ export default function AdminDashboard() {
                   <th>Mã đơn</th>
                   <th>Khách Locket</th>
                   <th>Gói / OS</th>
-                  <th>Số tiền</th>
+                  <th>Thu / Lãi</th>
                   <th>Liên hệ</th>
                   <th>Trạng thái</th>
                   <th>Thao tác</th>
@@ -275,70 +460,106 @@ export default function AdminDashboard() {
                 {orders.length === 0 ? (
                   <tr>
                     <td colSpan={7} style={{ textAlign: 'center', color: 'var(--muted)' }}>
-                      Chưa có đơn hàng nào.
+                      Không có đơn hàng nào khớp bộ lọc.
                     </td>
                   </tr>
                 ) : (
-                  orders.map((o) => (
-                    <tr key={o.orderCode}>
-                      <td>
-                        <strong>{o.orderCode}</strong>
-                        <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                          {new Date(o.createdAt).toLocaleString('vi-VN')}
-                        </div>
-                      </td>
-                      <td>
-                        <strong>@{o.username}</strong>
-                        {o.note && (
-                          <div style={{ fontSize: 12, color: 'var(--muted)' }}>{o.note}</div>
-                        )}
-                      </td>
-                      <td>
-                        {o.packageName}
-                        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                          {o.os?.toUpperCase()}
-                          {o.mitmApps?.length ? ` • ${o.mitmApps.length} app MITM (${o.mitmApps.join(', ')})` : ''}
-                        </div>
-                      </td>
-                      <td>
-                        <strong>{formatVnd(o.amount)}</strong>
-                      </td>
-                      <td>{o.contact || '—'}</td>
-                      <td>
-                        <span className={`status-badge status-${o.status}`}>{o.status}</span>
-                        {o.activationError && (
-                          <div style={{ fontSize: 11.5, color: '#f87171', marginTop: 4 }}>
-                            {o.activationError}
+                  orders.map((o) => {
+                    const orderProfit = Number(o.amount || 0) - Number(o.costPrice || 0);
+                    return (
+                      <tr key={o.orderCode}>
+                        <td>
+                          <strong>{o.orderCode}</strong>
+                          <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                            {new Date(o.createdAt).toLocaleString('vi-VN')}
                           </div>
-                        )}
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          {o.status !== 'activated' && o.status !== 'cancelled' && (
-                            <>
+                        </td>
+                        <td>
+                          <strong>@{o.username}</strong>
+                          {o.note && (
+                            <div style={{ fontSize: 12, color: 'var(--muted)' }}>{o.note}</div>
+                          )}
+                        </td>
+                        <td>
+                          {o.packageName}
+                          <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                            {o.os?.toUpperCase()}
+                            {o.mitmApps?.length ? ` • ${o.mitmApps.length} app MITM` : ''}
+                          </div>
+                          {o.expiresAt && (
+                            <div style={{ fontSize: 11.5, color: '#86efac' }}>
+                              Hạn: {new Date(o.expiresAt).toLocaleDateString('vi-VN')}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <strong>{formatVnd(o.amount)}</strong>
+                          {o.couponCode && (
+                            <div style={{ fontSize: 11.5, color: 'var(--gold-strong)' }}>
+                              {o.couponCode} (-{formatVnd(o.discountAmount)})
+                            </div>
+                          )}
+                          {o.status === 'activated' && (
+                            <div style={{ fontSize: 11.5, color: '#4ade80' }}>
+                              Lãi: {formatVnd(orderProfit)}
+                            </div>
+                          )}
+                        </td>
+                        <td>{o.contact || '—'}</td>
+                        <td>
+                          <span className={`status-badge status-${o.status}`}>{o.status}</span>
+                          {o.retryCount > 0 && (
+                            <div style={{ fontSize: 11, color: '#fb923c', marginTop: 2 }}>
+                              Retry: {o.retryCount}
+                            </div>
+                          )}
+                          {o.activationError && (
+                            <div style={{ fontSize: 11.5, color: '#f87171', marginTop: 4 }}>
+                              {o.activationError}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {(o.status === 'paid_pending_activation' || o.status === 'failed') && (
+                              <button
+                                className="btn btn-gold"
+                                style={{ padding: '6px 10px', fontSize: 12 }}
+                                disabled={busyCode === o.orderCode}
+                                onClick={() => retryOrder(o.orderCode)}
+                              >
+                                <RotateCcw size={13} />
+                                {busyCode === o.orderCode ? 'Đang thử...' : 'Thử lại'}
+                              </button>
+                            )}
+                            {o.status === 'pending_payment' && (
                               <button
                                 className="btn btn-success"
-                                style={{ padding: '6px 10px', fontSize: 12.5 }}
+                                style={{ padding: '6px 10px', fontSize: 12 }}
                                 disabled={busyCode === o.orderCode}
                                 onClick={() => approveOrder(o.orderCode)}
                               >
-                                <CheckCircle2 size={14} />
-                                {busyCode === o.orderCode ? 'Đang gửi...' : 'Duyệt & Kích hoạt'}
+                                <CheckCircle2 size={13} />
+                                {busyCode === o.orderCode ? 'Đang gửi...' : 'Duyệt & KH'}
                               </button>
-                              <button
-                                className="btn btn-danger"
-                                style={{ padding: '6px 10px', fontSize: 12.5 }}
-                                disabled={busyCode === o.orderCode}
-                                onClick={() => rejectOrder(o.orderCode)}
-                              >
-                                <XCircle size={14} /> Hủy
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                            )}
+                            {o.status !== 'activated' &&
+                              o.status !== 'cancelled' &&
+                              o.status !== 'expired' && (
+                                <button
+                                  className="btn btn-danger"
+                                  style={{ padding: '6px 10px', fontSize: 12 }}
+                                  disabled={busyCode === o.orderCode}
+                                  onClick={() => rejectOrder(o.orderCode)}
+                                >
+                                  <XCircle size={13} /> Hủy
+                                </button>
+                              )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -348,7 +569,7 @@ export default function AdminDashboard() {
 
       {tab === 'packages' && (
         <div className="card">
-          <h2 className="section-title">Chỉnh sửa giá bán lẻ cho khách</h2>
+          <h2 className="section-title">Chỉnh sửa giá bán lẻ & giá vốn CTV</h2>
           <div className="table-wrap">
             <table>
               <thead>
@@ -358,6 +579,7 @@ export default function AdminDashboard() {
                   <th>Badge</th>
                   <th>Giá bán (VNĐ)</th>
                   <th>Giá gốc</th>
+                  <th>Giá vốn CTV</th>
                   <th>Hiển thị</th>
                   <th></th>
                 </tr>
@@ -416,6 +638,18 @@ export default function AdminDashboard() {
                     </td>
                     <td>
                       <input
+                        type="number"
+                        className="input"
+                        value={pkg.costPrice || 0}
+                        onChange={(e) => {
+                          const next = [...packages];
+                          next[idx] = { ...pkg, costPrice: Number(e.target.value) };
+                          setPackages(next);
+                        }}
+                      />
+                    </td>
+                    <td>
+                      <input
                         type="checkbox"
                         checked={Boolean(pkg.active)}
                         onChange={(e) => {
@@ -438,9 +672,260 @@ export default function AdminDashboard() {
         </div>
       )}
 
+      {tab === 'coupons' && (
+        <div className="layout-grid" style={{ gridTemplateColumns: '1fr 1.5fr' }}>
+          <form className="card" onSubmit={saveCoupon}>
+            <h2 className="section-title">
+              <Plus size={16} color="#ffd266" /> Tạo / Cập nhật mã giảm giá
+            </h2>
+            <div className="field">
+              <label>Mã Voucher *</label>
+              <input
+                className="input mono"
+                required
+                placeholder="VD: GIAM10K, SALE20"
+                value={couponForm.code}
+                onChange={(e) =>
+                  setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })
+                }
+              />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="field">
+                <label>Loại giảm</label>
+                <select
+                  className="input"
+                  value={couponForm.type}
+                  onChange={(e) => setCouponForm({ ...couponForm, type: e.target.value })}
+                >
+                  <option value="fixed">Số tiền (VNĐ)</option>
+                  <option value="percent">Phần trăm (%)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>Giá trị *</label>
+                <input
+                  type="number"
+                  min={1}
+                  className="input"
+                  required
+                  value={couponForm.value}
+                  onChange={(e) => setCouponForm({ ...couponForm, value: Number(e.target.value) })}
+                />
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="field">
+                <label>Giảm tối đa (nếu %)</label>
+                <input
+                  type="number"
+                  className="input"
+                  placeholder="Không giới hạn"
+                  value={couponForm.maxDiscount}
+                  onChange={(e) => setCouponForm({ ...couponForm, maxDiscount: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Đơn tối thiểu (VNĐ)</label>
+                <input
+                  type="number"
+                  className="input"
+                  value={couponForm.minAmount}
+                  onChange={(e) =>
+                    setCouponForm({ ...couponForm, minAmount: Number(e.target.value) })
+                  }
+                />
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="field">
+                <label>Giới hạn lượt dùng</label>
+                <input
+                  type="number"
+                  className="input"
+                  placeholder="Không giới hạn"
+                  value={couponForm.maxUses}
+                  onChange={(e) => setCouponForm({ ...couponForm, maxUses: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Hạn sử dụng</label>
+                <input
+                  type="date"
+                  className="input"
+                  value={couponForm.expiresAt}
+                  onChange={(e) => setCouponForm({ ...couponForm, expiresAt: e.target.value })}
+                />
+              </div>
+            </div>
+            <button type="submit" className="btn btn-gold" style={{ width: '100%' }}>
+              <Save size={14} /> Lưu mã giảm giá
+            </button>
+          </form>
+
+          <div className="card">
+            <h2 className="section-title">Danh sách Voucher</h2>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Mã</th>
+                    <th>Mức giảm</th>
+                    <th>Lượt dùng</th>
+                    <th>Hạn</th>
+                    <th>Trạng thái</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {coupons.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: 'center', color: 'var(--muted)' }}>
+                        Chưa có mã giảm giá nào.
+                      </td>
+                    </tr>
+                  ) : (
+                    coupons.map((c) => (
+                      <tr key={c.code}>
+                        <td>
+                          <strong className="mono">{c.code}</strong>
+                        </td>
+                        <td>
+                          {c.type === 'percent' ? `${c.value}%` : formatVnd(c.value)}
+                          {c.maxDiscount ? (
+                            <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                              Tối đa {formatVnd(c.maxDiscount)}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td>
+                          {c.usedCount || 0} / {c.maxUses ?? '∞'}
+                        </td>
+                        <td style={{ fontSize: 12 }}>
+                          {c.expiresAt ? new Date(c.expiresAt).toLocaleDateString('vi-VN') : 'Vô hạn'}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className={`mitm-mini-btn ${c.active ? 'btn-success' : ''}`}
+                            onClick={() => toggleCoupon(c)}
+                          >
+                            {c.active ? 'Đang bật' : 'Tạm tắt'}
+                          </button>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            style={{ padding: '6px 10px' }}
+                            onClick={() => removeCoupon(c.code)}
+                            title="Xóa mã"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'webhooks' && (
+        <div className="card">
+          <form
+            className="admin-toolbar"
+            onSubmit={(e) => {
+              e.preventDefault();
+              loadAll();
+            }}
+          >
+            <h2 className="section-title" style={{ margin: 0, marginRight: 'auto' }}>
+              Nhật ký Webhook (100 gần nhất)
+            </h2>
+            <input
+              className="input mono"
+              style={{ width: 170 }}
+              placeholder="Lọc mã LG..."
+              value={whOrderCode}
+              onChange={(e) => setWhOrderCode(e.target.value)}
+            />
+            <select
+              className="input"
+              style={{ width: 170 }}
+              value={whStatus}
+              onChange={(e) => setWhStatus(e.target.value)}
+            >
+              <option value="">Tất cả trạng thái</option>
+              <option value="activated">Đã kích hoạt</option>
+              <option value="paid_retry">Đã thu • Lỗi CTV</option>
+              <option value="ignored">Bỏ qua</option>
+              <option value="rejected">Từ chối (sai secret)</option>
+            </select>
+            <button type="submit" className="btn btn-gold">
+              <Search size={14} /> Lọc
+            </button>
+          </form>
+
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Nguồn</th>
+                  <th>Mã đơn</th>
+                  <th>Số tiền</th>
+                  <th>Trạng thái</th>
+                  <th>Nội dung</th>
+                </tr>
+              </thead>
+              <tbody>
+                {webhookLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--muted)' }}>
+                      Chưa có nhật ký webhook nào.
+                    </td>
+                  </tr>
+                ) : (
+                  webhookLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+                        {new Date(log.createdAt).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="mono" style={{ fontSize: 12 }}>
+                        {log.provider}
+                      </td>
+                      <td className="mono">{log.orderCode || '—'}</td>
+                      <td>{log.amount ? formatVnd(log.amount) : '—'}</td>
+                      <td>
+                        <span className={`status-badge status-${log.status}`}>{log.status}</span>
+                      </td>
+                      <td style={{ fontSize: 12.5 }}>
+                        {log.message}
+                        <details style={{ marginTop: 4 }}>
+                          <summary style={{ cursor: 'pointer', color: 'var(--muted)', fontSize: 11.5 }}>
+                            Xem payload
+                          </summary>
+                          <div className="code-block" style={{ marginTop: 4, fontSize: 11 }}>
+                            {JSON.stringify(log.payload, null, 2)}
+                          </div>
+                        </details>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {tab === 'settings' && settings && (
-        <form className="card" onSubmit={saveShopSettings} style={{ maxWidth: 560 }}>
-          <h2 className="section-title">Cấu hình tài khoản nhận VietQR</h2>
+        <form className="card" onSubmit={saveShopSettings} style={{ maxWidth: 600 }}>
+          <h2 className="section-title">Cấu hình tài khoản, VietQR, PayOS & Thông báo</h2>
           <div className="field">
             <label>Tên Shop</label>
             <input
@@ -449,21 +934,23 @@ export default function AdminDashboard() {
               onChange={(e) => setSettings({ ...settings, shopName: e.target.value })}
             />
           </div>
-          <div className="field">
-            <label>Mã Ngân hàng VietQR (VD: MB, VCB, TCB, ACB, BIDV, TPB...)</label>
-            <input
-              className="input"
-              value={settings.bankId || ''}
-              onChange={(e) => setSettings({ ...settings, bankId: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Số tài khoản ngân hàng</label>
-            <input
-              className="input"
-              value={settings.bankAccount || ''}
-              onChange={(e) => setSettings({ ...settings, bankAccount: e.target.value })}
-            />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="field">
+              <label>Mã Ngân hàng VietQR (MB, VCB, TCB...)</label>
+              <input
+                className="input"
+                value={settings.bankId || ''}
+                onChange={(e) => setSettings({ ...settings, bankId: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Số tài khoản ngân hàng</label>
+              <input
+                className="input"
+                value={settings.bankAccount || ''}
+                onChange={(e) => setSettings({ ...settings, bankAccount: e.target.value })}
+              />
+            </div>
           </div>
           <div className="field">
             <label>Tên chủ tài khoản (không dấu)</label>
@@ -473,14 +960,61 @@ export default function AdminDashboard() {
               onChange={(e) => setSettings({ ...settings, bankAccountName: e.target.value })}
             />
           </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="field">
+              <label>Link Zalo hỗ trợ (tùy chọn)</label>
+              <input
+                className="input"
+                placeholder="https://zalo.me/..."
+                value={settings.supportZalo || ''}
+                onChange={(e) => setSettings({ ...settings, supportZalo: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Tự động hết hạn đơn chờ (phút)</label>
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                className="input"
+                value={settings.orderExpireMinutes ?? 60}
+                onChange={(e) =>
+                  setSettings({ ...settings, orderExpireMinutes: Number(e.target.value) })
+                }
+              />
+            </div>
+          </div>
           <div className="field">
-            <label>Link Zalo hỗ trợ (tùy chọn)</label>
-            <input
+            <label>Ghi chú chính sách bảo hành (hiển thị cho khách)</label>
+            <textarea
               className="input"
-              placeholder="https://zalo.me/..."
-              value={settings.supportZalo || ''}
-              onChange={(e) => setSettings({ ...settings, supportZalo: e.target.value })}
+              rows={2}
+              value={settings.warrantyNote || ''}
+              onChange={(e) => setSettings({ ...settings, warrantyNote: e.target.value })}
             />
+          </div>
+          <div className="field">
+            <label>
+              <Bell size={13} style={{ verticalAlign: 'text-bottom' }} /> Discord / Custom Webhook
+              URL (thông báo đơn mới & lỗi CTV)
+            </label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="input mono"
+                placeholder="https://discord.com/api/webhooks/..."
+                value={settings.discordWebhookUrl || ''}
+                onChange={(e) => setSettings({ ...settings, discordWebhookUrl: e.target.value })}
+              />
+              <button
+                type="button"
+                className="btn"
+                style={{ whiteSpace: 'nowrap' }}
+                disabled={testingAlert}
+                onClick={testAlert}
+              >
+                {testingAlert ? '...' : 'Gửi thử'}
+              </button>
+            </div>
           </div>
           <div className="field">
             <label>Google Client ID (tùy chọn)</label>
@@ -527,13 +1061,9 @@ export default function AdminDashboard() {
               fontSize: 12.5,
             }}
           >
-            <strong style={{ color: 'var(--text)' }}>Webhook PayOS (miễn phí, tự động 100%):</strong>
-            <div className="mono" style={{ marginTop: 6, color: 'var(--gold-strong)', wordBreak: 'break-all' }}>
+            <strong style={{ color: 'var(--text)' }}>Webhook PayOS:</strong>
+            <div className="mono" style={{ marginTop: 4, color: 'var(--gold-strong)', wordBreak: 'break-all' }}>
               {window.location.origin}/api/webhook/payos
-            </div>
-            <div style={{ marginTop: 6 }}>
-              Dán URL này vào mục Webhook trong Kênh thanh toán trên PayOS. Khi khách quét QR trả
-              tiền xong, hệ thống tự động nâng cấp Locket Gold và hiện link tải ngay.
             </div>
           </div>
           <div className="field">
@@ -554,14 +1084,9 @@ export default function AdminDashboard() {
               fontSize: 12.5,
             }}
           >
-            <strong style={{ color: 'var(--text)' }}>Webhook SePay (Tự động nâng cấp khi tiền về):</strong>
-            <div className="mono" style={{ marginTop: 6, color: 'var(--gold-strong)', wordBreak: 'break-all' }}>
+            <strong style={{ color: 'var(--text)' }}>Webhook SePay / Casso:</strong>
+            <div className="mono" style={{ marginTop: 4, color: 'var(--gold-strong)', wordBreak: 'break-all' }}>
               {window.location.origin}/api/webhook/bank
-            </div>
-            <div style={{ marginTop: 6 }}>
-              Dán URL này vào mục Webhooks trên <strong>my.sepay.vn</strong> (Kiểu chứng thực:
-              Không cần hoặc API Key trùng với Webhook Secret ở trên). Khi khách chuyển khoản đúng
-              mã <code>LGxxxxxx</code> và đủ tiền, hệ thống sẽ tự động nâng cấp Locket Gold ngay.
             </div>
           </div>
           <button type="submit" className="btn btn-gold">

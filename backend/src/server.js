@@ -6,21 +6,30 @@ import express from 'express';
 import cors from 'cors';
 import { config } from './config.js';
 import { closeDatabase, initDatabase, isDatabaseConfigured } from './db.js';
+import { sendAdminAlert } from './notify.js';
 import {
+  addWebhookLog,
   createOrder,
   createUser,
+  deleteCoupon,
+  expireStaleOrders,
+  findCouponByCode,
   findOrderByCode,
   findOrderByPayosCode,
   findUserById,
   findUserByIdentifier,
+  getCoupons,
   getOrders,
   getOrdersByUserId,
   getRetailPackages,
   getSettings,
+  getWebhookLogs,
   hasUsedFreeTrial,
+  incrementCouponUsage,
   saveRetailPackages,
   saveSettings,
   updateOrder,
+  upsertCoupon,
 } from './store.js';
 import {
   activateLocketGold,
@@ -116,6 +125,12 @@ const lookupLimiter = createRateLimiter({
   message: 'Kiểm tra tài khoản quá nhanh, vui lòng đợi giây lát.',
 });
 
+const orderLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 15,
+  message: 'Bạn tạo đơn quá nhanh, vui lòng thử lại sau vài phút.',
+});
+
 app.use('/api/', generalLimiter);
 
 const asyncHandler = (fn) => (req, res, next) => {
@@ -133,6 +148,10 @@ function generateOrderCode() {
   return `LG${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
+function formatVndServer(val) {
+  return `${Number(val || 0).toLocaleString('vi-VN')} đ`;
+}
+
 const TOKEN_SECRET =
   config.tokenSecret ||
   crypto
@@ -141,6 +160,7 @@ const TOKEN_SECRET =
     .digest('hex');
 
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ADMIN_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
@@ -156,30 +176,55 @@ function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(keyBuf, derived);
 }
 
-function signUserToken(user) {
+function signToken(claims, ttlMs) {
   const now = Date.now();
   const payload = Buffer.from(
-    JSON.stringify({ id: user.id, identifier: user.identifier, iat: now, exp: now + TOKEN_TTL_MS })
+    JSON.stringify({ ...claims, iat: now, exp: now + ttlMs })
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-async function getAuthUser(req) {
-  const auth = req.headers.authorization || '';
-  if (!auth.startsWith('Bearer ')) return null;
-  const token = auth.slice(7).trim();
-  const [payload, sig] = token.split('.');
+function verifyToken(token) {
+  const [payload, sig] = String(token || '').split('.');
   if (!payload || !sig) return null;
   const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
   if (!safeEqual(sig, expected)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     if (data.exp && Date.now() > Number(data.exp)) return null;
-    return await findUserById(data.id);
+    return data;
   } catch {
     return null;
   }
+}
+
+function signUserToken(user) {
+  return signToken({ id: user.id, identifier: user.identifier, role: 'user' }, TOKEN_TTL_MS);
+}
+
+function signAdminToken() {
+  const pwTag = crypto.createHash('sha256').update(config.adminPassword).digest('hex').slice(0, 12);
+  return signToken({ role: 'admin', pwTag }, ADMIN_TOKEN_TTL_MS);
+}
+
+function verifyAdminToken(token) {
+  const data = verifyToken(token);
+  if (!data || data.role !== 'admin') return false;
+  const expectedTag = crypto
+    .createHash('sha256')
+    .update(config.adminPassword)
+    .digest('hex')
+    .slice(0, 12);
+  return safeEqual(data.pwTag, expectedTag);
+}
+
+async function getAuthUser(req) {
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith('Bearer ')) return null;
+  const data = verifyToken(auth.slice(7).trim());
+  if (!data || data.role === 'admin' || !data.id) return null;
+  return await findUserById(data.id);
 }
 
 function buildVietQrUrl({ bankId, bankAccount, bankAccountName, amount, orderCode }) {
@@ -193,17 +238,92 @@ function buildVietQrUrl({ bankId, bankAccount, bankAccountName, amount, orderCod
 }
 
 function requireAdmin(req, res, next) {
-  const headerPw =
-    req.headers['x-admin-password'] ||
-    (req.headers.authorization?.startsWith('Bearer ')
-      ? req.headers.authorization.slice(7)
-      : '');
-
-  if (!headerPw || !safeEqual(headerPw, config.adminPassword)) {
-    return res.status(401).json({ error: 'Sai mật khẩu quản trị hoặc chưa đăng nhập' });
+  const bearer = req.headers.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : '';
+  if (bearer && verifyAdminToken(bearer)) {
+    return next();
   }
-  return next();
+
+  // Hỗ trợ header x-admin-password cho script/CLI
+  const headerPw = req.headers['x-admin-password'] || bearer;
+  if (headerPw && safeEqual(headerPw, config.adminPassword)) {
+    return next();
+  }
+
+  return res.status(401).json({ error: 'Phiên quản trị hết hạn hoặc sai mật khẩu.' });
 }
+
+function evaluateCoupon(coupon, originalAmount) {
+  if (!coupon || !coupon.active) {
+    return { valid: false, reason: 'Mã giảm giá không tồn tại hoặc đã tạm tắt.' };
+  }
+  if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() <= Date.now()) {
+    return { valid: false, reason: 'Mã giảm giá đã hết hạn.' };
+  }
+  if (coupon.maxUses !== null && coupon.maxUses !== undefined && coupon.usedCount >= coupon.maxUses) {
+    return { valid: false, reason: 'Mã giảm giá đã hết lượt sử dụng.' };
+  }
+  if (originalAmount <= 0) {
+    return { valid: false, reason: 'Mã giảm giá không áp dụng cho gói miễn phí.' };
+  }
+  if (originalAmount < Number(coupon.minAmount || 0)) {
+    return {
+      valid: false,
+      reason: `Đơn tối thiểu ${formatVndServer(coupon.minAmount)} để dùng mã này.`,
+    };
+  }
+
+  let discount = 0;
+  if (coupon.type === 'percent') {
+    discount = Math.round((originalAmount * Math.min(100, Math.max(0, coupon.value))) / 100);
+    if (coupon.maxDiscount !== null && coupon.maxDiscount !== undefined && coupon.maxDiscount > 0) {
+      discount = Math.min(discount, coupon.maxDiscount);
+    }
+  } else {
+    discount = Math.max(0, Math.round(coupon.value));
+  }
+  discount = Math.min(discount, originalAmount);
+
+  return {
+    valid: true,
+    code: coupon.code,
+    type: coupon.type,
+    value: coupon.value,
+    discountAmount: discount,
+    originalAmount,
+    finalAmount: Math.max(0, originalAmount - discount),
+  };
+}
+
+function computeOrderExpiry(activatedAtIso, days) {
+  if (days === null || days === undefined || Number(days) <= 0) return null;
+  const base = new Date(activatedAtIso).getTime();
+  return new Date(base + Number(days) * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function csvCell(val) {
+  const s = String(val ?? '');
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function summarizePayload(body) {
+  if (!body || typeof body !== 'object') return {};
+  const clone = { ...body };
+  delete clone.signature;
+  const text = JSON.stringify(clone);
+  if (text.length <= 1500) return clone;
+  return { truncated: true, preview: text.slice(0, 1500) };
+}
+
+function notifyAdminAsync(settings, payload) {
+  const url = settings?.discordWebhookUrl || config.discordWebhookUrl || '';
+  if (!url) return;
+  sendAdminAlert({ webhookUrl: url, ...payload }).catch(() => {});
+}
+
+// ---------- Public Endpoints ----------
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -225,6 +345,31 @@ app.get(
     return res.json(result);
   })
 );
+
+app.post(
+  '/api/coupons/validate',
+  lookupLimiter,
+  asyncHandler(async (req, res) => {
+    const { code, packageId } = req.body || {};
+    const normCode = String(code || '').trim().toUpperCase();
+    if (!normCode) {
+      return res.status(400).json({ valid: false, error: 'Vui lòng nhập mã giảm giá.' });
+    }
+    const packages = await getRetailPackages();
+    const pkg = packages.find((p) => p.packageId === packageId && p.active);
+    if (!pkg) {
+      return res.status(400).json({ valid: false, error: 'Gói không hợp lệ.' });
+    }
+    const coupon = await findCouponByCode(normCode);
+    const result = evaluateCoupon(coupon, Number(pkg.price || 0));
+    if (!result.valid) {
+      return res.status(400).json({ valid: false, error: result.reason });
+    }
+    return res.json(result);
+  })
+);
+
+// ---------- Auth Endpoints ----------
 
 app.post(
   '/api/auth/register',
@@ -551,6 +696,7 @@ app.get(
     if (!user) {
       return res.status(401).json({ error: 'Chưa đăng nhập.' });
     }
+    await expireStaleOrders();
     const orders = await getOrdersByUserId(user.id);
     return res.json({
       user: { id: user.id, name: user.name, identifier: user.identifier },
@@ -566,6 +712,8 @@ app.get(
     res.json({
       shopName: settings.shopName,
       supportZalo: settings.supportZalo,
+      orderExpireMinutes: Number(settings.orderExpireMinutes || 60),
+      warrantyNote: settings.warrantyNote || '',
     });
   })
 );
@@ -573,7 +721,9 @@ app.get(
 app.get(
   '/api/packages',
   asyncHandler(async (_req, res) => {
-    const localPackages = (await getRetailPackages()).filter((p) => p.active);
+    const localPackages = (await getRetailPackages())
+      .filter((p) => p.active)
+      .map(({ costPrice: _hidden, ...pub }) => pub);
     try {
       const upstream = await fetchUpstreamPackages();
       const upstreamIds = new Set(upstream.map((p) => p.packageId));
@@ -586,6 +736,8 @@ app.get(
     }
   })
 );
+
+// ---------- Orders ----------
 
 const VALID_MITM_APPS = new Set([
   'locket',
@@ -601,6 +753,7 @@ const VALID_MITM_APPS = new Set([
 
 app.post(
   '/api/orders',
+  orderLimiter,
   asyncHandler(async (req, res) => {
     const authUser = await getAuthUser(req);
     if (!authUser) {
@@ -609,6 +762,8 @@ app.post(
       });
     }
 
+    await expireStaleOrders();
+
     const {
       locketInput,
       packageId,
@@ -616,6 +771,7 @@ app.post(
       mitmApps = ['locket'],
       contact = '',
       note = '',
+      couponCode = '',
     } = req.body || {};
 
     const username = normalizeLocketUsername(locketInput);
@@ -629,8 +785,10 @@ app.post(
       return res.status(400).json({ error: 'Gói Locket Gold không hợp lệ hoặc đã tạm ẩn.' });
     }
 
+    const originalAmount = Number(pkg.price || 0);
+
     // Kiểm tra chống lạm dụng gói dùng thử 0đ (theo cả tài khoản lẫn username Locket)
-    if (pkg.price === 0) {
+    if (originalAmount === 0) {
       const alreadyTried = await hasUsedFreeTrial({
         userId: authUser.id,
         username,
@@ -640,6 +798,26 @@ app.post(
           error: 'Tài khoản hoặc username Locket này đã sử dụng gói dùng thử miễn phí.',
         });
       }
+    }
+
+    // Áp dụng mã giảm giá (nếu có)
+    let appliedCouponCode = null;
+    let discountAmount = 0;
+    let finalAmount = originalAmount;
+
+    if (String(couponCode || '').trim()) {
+      const coupon = await findCouponByCode(couponCode);
+      const check = evaluateCoupon(coupon, originalAmount);
+      if (!check.valid) {
+        return res.status(400).json({ error: check.reason });
+      }
+      const consumed = await incrementCouponUsage(check.code);
+      if (!consumed) {
+        return res.status(400).json({ error: 'Mã giảm giá vừa hết lượt hoặc đã ngừng hoạt động.' });
+      }
+      appliedCouponCode = check.code;
+      discountAmount = check.discountAmount;
+      finalAmount = check.finalAmount;
     }
 
     const normalizedOs = os === 'android' ? 'android' : 'ios';
@@ -655,11 +833,13 @@ app.post(
     const orderCode = generateOrderCode();
     const payosOrderCode = Number(`${Date.now().toString().slice(-7)}${crypto.randomInt(10, 99)}`);
     const settings = await getSettings();
+    const expireMinutes = Math.max(5, Math.min(1440, Number(settings.orderExpireMinutes || 60)));
+
     let qrUrl = buildVietQrUrl({
       bankId: settings.bankId,
       bankAccount: settings.bankAccount,
       bankAccountName: settings.bankAccountName,
-      amount: pkg.price,
+      amount: finalAmount,
       orderCode,
     });
     let checkoutUrl = '';
@@ -668,7 +848,7 @@ app.post(
     const payosApiKey = settings.payosApiKey || config.payos.apiKey;
     const payosChecksumKey = settings.payosChecksumKey || config.payos.checksumKey;
 
-    if (pkg.price > 0 && payosClientId && payosApiKey && payosChecksumKey) {
+    if (finalAmount > 0 && payosClientId && payosApiKey && payosChecksumKey) {
       try {
         const origin = `${req.protocol}://${req.get('host')}`;
         const payosData = await createPayosPaymentLink({
@@ -676,7 +856,7 @@ app.post(
           apiKey: payosApiKey,
           checksumKey: payosChecksumKey,
           orderCodeNum: payosOrderCode,
-          amount: pkg.price,
+          amount: finalAmount,
           description: orderCode,
           returnUrl: `${origin}/?order=${orderCode}`,
           cancelUrl: `${origin}/?order=${orderCode}`,
@@ -690,7 +870,11 @@ app.post(
       }
     }
 
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const paymentExpiresAt =
+      finalAmount > 0 ? new Date(nowMs + expireMinutes * 60 * 1000).toISOString() : null;
+
     const order = {
       orderCode,
       payosOrderCode,
@@ -700,7 +884,11 @@ app.post(
       packageId: pkg.packageId,
       packageName: pkg.name,
       days: pkg.days,
-      amount: pkg.price,
+      originalAmount,
+      couponCode: appliedCouponCode,
+      discountAmount,
+      amount: finalAmount,
+      costPrice: Number(pkg.costPrice || 0),
       os: normalizedOs,
       mitmApps: normalizedMitmApps,
       contact: String(contact || '').trim(),
@@ -716,17 +904,39 @@ app.post(
       },
       activationResult: null,
       activationError: null,
+      retryCount: 0,
       createdAt: now,
       updatedAt: now,
+      paidAt: finalAmount === 0 ? now : null,
       activatedAt: null,
+      expiresAt: null,
+      paymentExpiresAt,
     };
 
     await createOrder(order);
 
-    // Gói dùng thử 0đ (không có chuyển khoản): tự động kích hoạt ngay
-    if (pkg.price === 0) {
+    notifyAdminAsync(settings, {
+      title: `🛒 Đơn hàng mới #${order.orderCode}`,
+      color: 0xf5c451,
+      description: `Khách **${authUser.name}** vừa tạo đơn cho **@${order.username}**.`,
+      fields: [
+        { name: 'Gói', value: `${order.packageName} (${order.os.toUpperCase()})`, inline: true },
+        { name: 'Số tiền', value: formatVndServer(order.amount), inline: true },
+        ...(order.couponCode
+          ? [{ name: 'Voucher', value: `${order.couponCode} (-${formatVndServer(order.discountAmount)})`, inline: true }]
+          : []),
+      ],
+    });
+
+    // Đơn 0đ (dùng thử hoặc voucher 100%): tự động kích hoạt ngay
+    if (finalAmount === 0) {
       try {
-        const activated = await processOrderActivation(order, 'Auto-activated free trial');
+        const activated = await processOrderActivation(order, {
+          adminNote: appliedCouponCode
+            ? `Auto-activated via 100% coupon ${appliedCouponCode}`
+            : 'Auto-activated free trial',
+          paid: true,
+        });
         return res.status(201).json({ order: activated });
       } catch (err) {
         return res.status(201).json({
@@ -744,6 +954,7 @@ app.get(
   '/api/orders/:orderCode',
   lookupLimiter,
   asyncHandler(async (req, res) => {
+    await expireStaleOrders();
     const order = await findOrderByCode(req.params.orderCode);
     if (!order) {
       return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
@@ -751,55 +962,27 @@ app.get(
     const authUser = await getAuthUser(req);
     const isOwner = Boolean(authUser && order.userId && authUser.id === order.userId);
     const safeOrder = isOwner
-      ? order
+      ? { ...order, costPrice: undefined }
       : {
           ...order,
           userId: null,
           rawInput: '',
           contact: order.contact ? '***' : '',
           note: '',
+          costPrice: undefined,
         };
     return res.json({ order: safeOrder });
   })
 );
 
-app.post('/api/admin/login', authLimiter, (req, res) => {
-  const { password } = req.body || {};
-  if (!password || !safeEqual(password, config.adminPassword)) {
-    return res.status(401).json({ error: 'Mật khẩu quản trị không đúng.' });
-  }
-  return res.json({ ok: true });
-});
+// ---------- Order Activation Engine ----------
 
-app.get(
-  '/api/admin/orders',
-  requireAdmin,
-  asyncHandler(async (req, res) => {
-    const statusFilter = String(req.query.status || '').trim();
-    const allOrders = await getOrders();
-    const orders = statusFilter
-      ? allOrders.filter((o) => o.status === statusFilter)
-      : allOrders;
-
-    const summary = {
-      total: allOrders.length,
-      pending_payment: allOrders.filter((o) => o.status === 'pending_payment').length,
-      activated: allOrders.filter((o) => o.status === 'activated').length,
-      failed: allOrders.filter((o) => o.status === 'failed').length,
-      cancelled: allOrders.filter((o) => o.status === 'cancelled').length,
-      revenue: allOrders
-        .filter((o) => o.status === 'activated')
-        .reduce((sum, o) => sum + Number(o.amount || 0), 0),
-    };
-
-    return res.json({ orders, summary });
-  })
-);
-
-// Khóa tránh kích hoạt trùng lặp khi 2 webhook hoặc admin bấm duyệt cùng lúc
 const activatingOrders = new Set();
 
-async function processOrderActivation(order, adminNote = '') {
+async function processOrderActivation(order, options = {}) {
+  const { adminNote = '', paid = false, source = 'manual' } =
+    typeof options === 'string' ? { adminNote: options } : options;
+
   if (order.status === 'activated') {
     return order;
   }
@@ -810,17 +993,20 @@ async function processOrderActivation(order, adminNote = '') {
   }
 
   activatingOrders.add(code);
+  const settings = await getSettings();
   try {
-    // Kiểm tra lại trạng thái mới nhất trong DB trước khi gọi API CTV
     const latest = await findOrderByCode(code);
     if (latest?.status === 'activated') {
       return latest;
     }
 
+    const paidAt = latest?.paidAt || (paid ? new Date().toISOString() : null);
+
     const combinedNote = [
       order.os ? `OS:${order.os}` : '',
       order.mitmApps?.length ? `MITM:${order.mitmApps.join(',')}` : '',
       order.contact ? `LH:${order.contact}` : '',
+      order.couponCode ? `VC:${order.couponCode}` : '',
       order.note || adminNote || `Don:${order.orderCode}`,
     ]
       .filter(Boolean)
@@ -832,22 +1018,229 @@ async function processOrderActivation(order, adminNote = '') {
       note: combinedNote,
     });
 
-    return await updateOrder(code, {
+    const activatedAt = new Date().toISOString();
+    const expiresAt = computeOrderExpiry(activatedAt, order.days);
+
+    const updated = await updateOrder(code, {
       status: 'activated',
       activationResult: result,
       activationError: null,
-      activatedAt: new Date().toISOString(),
+      paidAt,
+      activatedAt,
+      expiresAt,
     });
+
+    notifyAdminAsync(settings, {
+      title: `✅ Kích hoạt thành công #${updated.orderCode}`,
+      color: 0x22c55e,
+      description: `Đã nâng cấp Locket Gold cho **@${updated.username}** (${source}).`,
+      fields: [
+        { name: 'Gói', value: updated.packageName, inline: true },
+        { name: 'Doanh thu', value: formatVndServer(updated.amount), inline: true },
+        {
+          name: 'Hạn gói',
+          value: updated.expiresAt ? new Date(updated.expiresAt).toLocaleDateString('vi-VN') : 'Vĩnh viễn',
+          inline: true,
+        },
+      ],
+    });
+
+    return updated;
   } catch (err) {
+    const latest = await findOrderByCode(code);
+    const nextRetry = Number(latest?.retryCount || 0) + 1;
+    const isPaid = Boolean(paid || latest?.paidAt || latest?.status === 'paid_pending_activation');
+    const nextStatus = isPaid ? 'paid_pending_activation' : 'failed';
+
     await updateOrder(code, {
-      status: 'failed',
+      status: nextStatus,
+      paidAt: latest?.paidAt || (paid ? new Date().toISOString() : null),
+      retryCount: nextRetry,
       activationError: err.message,
     });
+
+    notifyAdminAsync(settings, {
+      title: isPaid ? `🚨 ĐÃ NHẬN TIỀN nhưng lỗi kích hoạt #${code}` : `❌ Lỗi kích hoạt #${code}`,
+      color: 0xef4444,
+      description: `Tài khoản **@${order.username}** (lần thử ${nextRetry}).\nLỗi: \`${err.message}\``,
+      fields: [
+        { name: 'Trạng thái', value: nextStatus, inline: true },
+        { name: 'Nguồn', value: source, inline: true },
+        { name: 'Số tiền', value: formatVndServer(order.amount), inline: true },
+      ],
+    });
+
     throw err;
   } finally {
     activatingOrders.delete(code);
   }
 }
+
+// ---------- Admin Endpoints ----------
+
+app.post('/api/admin/login', authLimiter, (req, res) => {
+  const { password } = req.body || {};
+  if (!password || !safeEqual(password, config.adminPassword)) {
+    return res.status(401).json({ error: 'Mật khẩu quản trị không đúng.' });
+  }
+  return res.json({ ok: true, token: signAdminToken() });
+});
+
+function filterOrdersList(allOrders, { statusFilter = '', q = '', from = '', to = '' }) {
+  let orders = allOrders;
+  if (statusFilter) {
+    orders = orders.filter((o) => o.status === statusFilter);
+  }
+  if (q) {
+    const needle = q.toLowerCase();
+    orders = orders.filter(
+      (o) =>
+        String(o.orderCode || '').toLowerCase().includes(needle) ||
+        String(o.username || '').toLowerCase().includes(needle) ||
+        String(o.contact || '').toLowerCase().includes(needle) ||
+        String(o.couponCode || '').toLowerCase().includes(needle)
+    );
+  }
+  if (from) {
+    const fromMs = new Date(`${from}T00:00:00`).getTime();
+    if (Number.isFinite(fromMs)) {
+      orders = orders.filter((o) => new Date(o.createdAt).getTime() >= fromMs);
+    }
+  }
+  if (to) {
+    const toMs = new Date(`${to}T23:59:59.999`).getTime();
+    if (Number.isFinite(toMs)) {
+      orders = orders.filter((o) => new Date(o.createdAt).getTime() <= toMs);
+    }
+  }
+  return orders;
+}
+
+app.get(
+  '/api/admin/orders',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    await expireStaleOrders();
+    const statusFilter = String(req.query.status || '').trim();
+    const q = String(req.query.q || '').trim();
+    const from = String(req.query.from || '').trim();
+    const to = String(req.query.to || '').trim();
+
+    const allOrders = await getOrders();
+    const orders = filterOrdersList(allOrders, { statusFilter, q, from, to });
+
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const sevenDaysAgo = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    const thirtyDaysAgo = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+
+    const activatedOrders = allOrders.filter((o) => o.status === 'activated');
+    const revenue = activatedOrders.reduce((s, o) => s + Number(o.amount || 0), 0);
+    const cost = activatedOrders.reduce((s, o) => s + Number(o.costPrice || 0), 0);
+
+    const todayActivated = activatedOrders.filter(
+      (o) => new Date(o.activatedAt || o.createdAt).getTime() >= startOfToday
+    );
+    const revenueToday = todayActivated.reduce((s, o) => s + Number(o.amount || 0), 0);
+    const profitToday = todayActivated.reduce(
+      (s, o) => s + (Number(o.amount || 0) - Number(o.costPrice || 0)),
+      0
+    );
+    const revenue7d = activatedOrders
+      .filter((o) => new Date(o.activatedAt || o.createdAt).getTime() >= sevenDaysAgo)
+      .reduce((s, o) => s + Number(o.amount || 0), 0);
+    const revenue30d = activatedOrders
+      .filter((o) => new Date(o.activatedAt || o.createdAt).getTime() >= thirtyDaysAgo)
+      .reduce((s, o) => s + Number(o.amount || 0), 0);
+
+    const summary = {
+      total: allOrders.length,
+      pending_payment: allOrders.filter((o) => o.status === 'pending_payment').length,
+      paid_pending_activation: allOrders.filter((o) => o.status === 'paid_pending_activation').length,
+      activated: activatedOrders.length,
+      failed: allOrders.filter((o) => o.status === 'failed').length,
+      cancelled: allOrders.filter((o) => o.status === 'cancelled').length,
+      expired: allOrders.filter((o) => o.status === 'expired').length,
+      revenue,
+      cost,
+      profit: revenue - cost,
+      revenueToday,
+      profitToday,
+      revenue7d,
+      revenue30d,
+    };
+
+    return res.json({ orders, summary });
+  })
+);
+
+app.get(
+  '/api/admin/orders/export',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const allOrders = await getOrders();
+    const orders = filterOrdersList(allOrders, {
+      statusFilter: String(req.query.status || '').trim(),
+      q: String(req.query.q || '').trim(),
+      from: String(req.query.from || '').trim(),
+      to: String(req.query.to || '').trim(),
+    });
+
+    const header = [
+      'Ma don',
+      'Thoi gian tao',
+      'Username Locket',
+      'Goi',
+      'OS',
+      'MITM Apps',
+      'Gia goc (VND)',
+      'Ma giam gia',
+      'Giam (VND)',
+      'Thuc thu (VND)',
+      'Gia von (VND)',
+      'Loi nhuan (VND)',
+      'Lien he',
+      'Trang thai',
+      'So lan retry',
+      'Han goi',
+      'Loi',
+    ];
+
+    const lines = [header.map(csvCell).join(',')];
+    for (const o of orders) {
+      const profit = Number(o.amount || 0) - Number(o.costPrice || 0);
+      lines.push(
+        [
+          o.orderCode,
+          o.createdAt,
+          o.username,
+          o.packageName,
+          o.os,
+          (o.mitmApps || []).join(';'),
+          o.originalAmount ?? o.amount,
+          o.couponCode || '',
+          o.discountAmount || 0,
+          o.amount,
+          o.costPrice || 0,
+          o.status === 'activated' ? profit : 0,
+          o.contact || '',
+          o.status,
+          o.retryCount || 0,
+          o.expiresAt || (o.days ? '' : 'Vinh vien'),
+          o.activationError || '',
+        ]
+          .map(csvCell)
+          .join(',')
+      );
+    }
+
+    const csv = `\uFEFF${lines.join('\r\n')}`;
+    const filename = `locket-gold-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(csv);
+  })
+);
 
 app.post(
   '/api/admin/orders/:orderCode/approve',
@@ -862,12 +1255,42 @@ app.post(
     }
 
     try {
-      const updated = await processOrderActivation(order, req.body?.note);
+      const updated = await processOrderActivation(order, {
+        adminNote: req.body?.note || '',
+        paid: true,
+        source: 'admin-approve',
+      });
       return res.json({ order: updated });
     } catch (err) {
       return res.status(502).json({
         error: err.message || 'Kích hoạt thất bại trên hệ thống CTV.',
         details: err.payload || null,
+      });
+    }
+  })
+);
+
+app.post(
+  '/api/admin/orders/:orderCode/retry',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const order = await findOrderByCode(req.params.orderCode);
+    if (!order) {
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+    }
+    if (order.status === 'activated') {
+      return res.json({ order, alreadyActivated: true });
+    }
+    try {
+      const updated = await processOrderActivation(order, {
+        adminNote: req.body?.note || 'Manual retry by Admin',
+        paid: Boolean(order.paidAt || order.status === 'paid_pending_activation'),
+        source: 'admin-retry',
+      });
+      return res.json({ order: updated });
+    } catch (err) {
+      return res.status(502).json({
+        error: err.message || 'Thử kích hoạt lại thất bại.',
       });
     }
   })
@@ -912,18 +1335,83 @@ app.put(
       return res.status(404).json({ error: 'Không tìm thấy gói.' });
     }
 
-    const { name, badge, price, originalPrice, active } = req.body || {};
+    const { name, badge, price, originalPrice, costPrice, active } = req.body || {};
     packages[idx] = {
       ...packages[idx],
       ...(name !== undefined ? { name: String(name) } : {}),
       ...(badge !== undefined ? { badge: String(badge) } : {}),
       ...(price !== undefined ? { price: Math.max(0, Number(price)) } : {}),
       ...(originalPrice !== undefined ? { originalPrice: Math.max(0, Number(originalPrice)) } : {}),
+      ...(costPrice !== undefined ? { costPrice: Math.max(0, Number(costPrice)) } : {}),
       ...(active !== undefined ? { active: Boolean(active) } : {}),
     };
 
     await saveRetailPackages(packages);
     return res.json({ package: packages[idx] });
+  })
+);
+
+// Admin Coupons CRUD
+app.get(
+  '/api/admin/coupons',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    res.json({ coupons: await getCoupons() });
+  })
+);
+
+app.post(
+  '/api/admin/coupons',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const code = String(req.body?.code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    if (code.length < 3 || code.length > 24) {
+      return res.status(400).json({ error: 'Mã giảm giá gồm 3–24 ký tự chữ, số, gạch ngang.' });
+    }
+    const coupon = await upsertCoupon({ ...req.body, code });
+    return res.status(201).json({ coupon });
+  })
+);
+
+app.put(
+  '/api/admin/coupons/:code',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const existing = await findCouponByCode(req.params.code);
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy mã giảm giá.' });
+    }
+    const coupon = await upsertCoupon({ ...existing, ...req.body, code: existing.code });
+    return res.json({ coupon });
+  })
+);
+
+app.delete(
+  '/api/admin/coupons/:code',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const deleted = await deleteCoupon(req.params.code);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Không tìm thấy mã giảm giá.' });
+    }
+    return res.json({ ok: true });
+  })
+);
+
+// Admin Webhook Logs
+app.get(
+  '/api/admin/webhook-logs',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const logs = await getWebhookLogs({
+      limit: req.query.limit || 100,
+      status: req.query.status || '',
+      orderCode: req.query.orderCode || '',
+    });
+    return res.json({ logs });
   })
 );
 
@@ -950,6 +1438,9 @@ app.put(
       payosClientId,
       payosApiKey,
       payosChecksumKey,
+      discordWebhookUrl,
+      orderExpireMinutes,
+      warrantyNote,
     } = req.body || {};
     const settings = await saveSettings({
       ...(shopName !== undefined ? { shopName: String(shopName).trim() } : {}),
@@ -964,14 +1455,42 @@ app.put(
       ...(payosClientId !== undefined ? { payosClientId: String(payosClientId).trim() } : {}),
       ...(payosApiKey !== undefined ? { payosApiKey: String(payosApiKey).trim() } : {}),
       ...(payosChecksumKey !== undefined ? { payosChecksumKey: String(payosChecksumKey).trim() } : {}),
+      ...(discordWebhookUrl !== undefined
+        ? { discordWebhookUrl: String(discordWebhookUrl).trim() }
+        : {}),
+      ...(orderExpireMinutes !== undefined
+        ? { orderExpireMinutes: Math.max(5, Math.min(1440, Number(orderExpireMinutes || 60))) }
+        : {}),
+      ...(warrantyNote !== undefined ? { warrantyNote: String(warrantyNote).trim() } : {}),
     });
     return res.json({ settings });
   })
 );
 
-/**
- * Webhook chính thức của PayOS (tự động xác thực chữ ký HMAC-SHA256 và nâng cấp ngay).
- */
+app.post(
+  '/api/admin/settings/test-alert',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const settings = await getSettings();
+    const webhookUrl = String(req.body?.discordWebhookUrl || settings.discordWebhookUrl || '').trim();
+    if (!webhookUrl) {
+      return res.status(400).json({ error: 'Vui lòng nhập Discord/Webhook URL trước.' });
+    }
+    const ok = await sendAdminAlert({
+      webhookUrl,
+      title: '🔔 Kiểm tra thông báo Locket Gold Store',
+      color: 0xf5c451,
+      description: 'Kết nối webhook thông báo thành công! Bạn sẽ nhận cảnh báo đơn mới và lỗi kích hoạt tại đây.',
+    });
+    if (!ok) {
+      return res.status(502).json({ error: 'Gửi thông báo thử thất bại. Kiểm tra lại URL webhook.' });
+    }
+    return res.json({ ok: true });
+  })
+);
+
+// ---------- Payment Webhooks ----------
+
 app.post(
   '/api/webhook/payos',
   asyncHandler(async (req, res) => {
@@ -979,15 +1498,28 @@ app.post(
     const checksumKey = settings.payosChecksumKey || config.payos.checksumKey || '';
 
     if (checksumKey && !verifyPayosWebhookSignature(req.body, checksumKey)) {
+      await addWebhookLog({
+        provider: 'payos',
+        status: 'rejected',
+        message: 'Invalid PayOS webhook signature',
+        payload: summarizePayload(req.body),
+      });
       return res.status(401).json({ error: 'Invalid PayOS webhook signature' });
     }
 
     const data = req.body?.data;
     if (!data || (req.body?.code !== '00' && req.body?.success !== true)) {
+      await addWebhookLog({
+        provider: 'payos',
+        status: 'ignored',
+        message: 'Non-success PayOS webhook event',
+        payload: summarizePayload(req.body),
+      });
       return res.json({ ok: true, ignored: true });
     }
 
     const numericCode = Number(data.orderCode);
+    const amount = Number(data.amount || 0);
     const desc = String(data.description || '').toUpperCase();
     const match = desc.match(/\bLG[A-F0-9]{6}\b/);
 
@@ -996,25 +1528,60 @@ app.post(
       (match ? await findOrderByCode(match[0]) : null);
 
     if (!order || order.status === 'activated') {
+      await addWebhookLog({
+        provider: 'payos',
+        orderCode: order?.orderCode || match?.[0] || null,
+        amount,
+        status: 'ignored',
+        message: order ? 'Order already activated' : 'Order not found',
+        payload: summarizePayload(req.body),
+      });
       return res.json({ ok: true, ignored: true });
     }
 
-    if (Number(data.amount || 0) < order.amount) {
+    if (amount < order.amount) {
+      await addWebhookLog({
+        provider: 'payos',
+        orderCode: order.orderCode,
+        amount,
+        status: 'ignored',
+        message: `Insufficient amount (${amount} < ${order.amount})`,
+        payload: summarizePayload(req.body),
+      });
       return res.json({ ok: true, ignored: true, reason: 'Insufficient amount' });
     }
 
     try {
-      const updated = await processOrderActivation(order, 'Auto-approved via PayOS webhook');
+      const updated = await processOrderActivation(order, {
+        adminNote: 'Auto-approved via PayOS webhook',
+        paid: true,
+        source: 'payos',
+      });
+      await addWebhookLog({
+        provider: 'payos',
+        orderCode: updated.orderCode,
+        amount,
+        status: 'activated',
+        message: 'Activated successfully via PayOS',
+        payload: summarizePayload(req.body),
+      });
       return res.json({ ok: true, orderCode: updated.orderCode, activated: true });
     } catch (err) {
-      return res.status(502).json({ ok: false, error: err.message });
+      await addWebhookLog({
+        provider: 'payos',
+        orderCode: order.orderCode,
+        amount,
+        status: 'paid_retry',
+        message: `Paid via PayOS, activation failed: ${err.message}`,
+        payload: summarizePayload(req.body),
+      });
+      return res.status(502).json({ ok: false, error: err.message, paidPendingRetry: true });
     }
   })
 );
 
 function parseAmountFromBankText(rawText) {
   const text = String(rawText || '');
-  // Hỗ trợ các định dạng Techcombank SMS/Zalo: "+15,000 VND", "VND +30,000", "+ 50.000 đ", "So tien GD:+100,000"
   const patterns = [
     /\+\s*([0-9][0-9.,]{2,})\s*(?:VND|VNĐ|Đ|D)?/i,
     /([0-9][0-9.,]{3,})\s*(?:VND|VNĐ|Đ)/i,
@@ -1029,9 +1596,6 @@ function parseAmountFromBankText(rawText) {
   return 0;
 }
 
-/**
- * Webhook tự động duyệt & nâng cấp khi nhận chuyển khoản (tương thích SePay, Casso, SMS/Zalo Shortcuts & MacroDroid).
- */
 app.post(
   '/api/webhook/bank',
   asyncHandler(async (req, res) => {
@@ -1046,16 +1610,29 @@ app.post(
         apiKeyToken ||
         req.query.secret;
       if (!provided || !safeEqual(provided, expectedSecret)) {
+        await addWebhookLog({
+          provider: 'bank',
+          status: 'rejected',
+          message: 'Invalid webhook secret',
+          payload: summarizePayload(req.body),
+        });
         return res.status(401).json({ error: 'Invalid webhook secret' });
       }
     }
 
-    // Casso gửi mảng data[], SePay / Shortcuts / MacroDroid gửi object phẳng
     const txList = Array.isArray(req.body?.data) ? req.body.data : [req.body || {}];
     const results = [];
 
     for (const tx of txList) {
+      const provider = tx.gateway ? `sepay:${String(tx.gateway).toLowerCase()}` : 'bank';
+
       if (tx.transferType && String(tx.transferType).toLowerCase() !== 'in') {
+        await addWebhookLog({
+          provider,
+          status: 'ignored',
+          message: 'Outgoing transfer ignored',
+          payload: summarizePayload(tx),
+        });
         results.push({ ignored: true, reason: 'Outgoing transfer ignored' });
         continue;
       }
@@ -1072,36 +1649,96 @@ app.post(
         .join(' ');
       const upperText = rawText.toUpperCase();
 
-      // Bỏ qua nếu là tin nhắn trừ tiền (VD: "-15,000 VND" mà không có "+")
       if (/-\s*[0-9][0-9.,]{2,}\s*(?:VND|VNĐ|Đ)/i.test(rawText) && !/\+\s*[0-9]/.test(rawText)) {
+        await addWebhookLog({
+          provider,
+          status: 'ignored',
+          message: 'Outgoing SMS/Zalo ignored',
+          payload: summarizePayload(tx),
+        });
         results.push({ ignored: true, reason: 'Outgoing SMS/Zalo ignored' });
         continue;
       }
 
       const amount = Number(tx.transferAmount ?? tx.amount ?? 0) || parseAmountFromBankText(rawText);
-
       const match = upperText.match(/\bLG[A-F0-9]{6}\b/);
       if (!match) {
+        await addWebhookLog({
+          provider,
+          amount,
+          status: 'ignored',
+          message: 'No LGxxxxxx order code found in transfer content',
+          payload: summarizePayload(tx),
+        });
         results.push({ ignored: true, reason: 'No order code found' });
         continue;
       }
 
       const order = await findOrderByCode(match[0]);
       if (!order || order.status === 'activated') {
-        results.push({ orderCode: match[0], ignored: true, reason: 'Order missing or already activated' });
+        await addWebhookLog({
+          provider,
+          orderCode: match[0],
+          amount,
+          status: 'ignored',
+          message: order ? 'Order already activated' : 'Order not found',
+          payload: summarizePayload(tx),
+        });
+        results.push({
+          orderCode: match[0],
+          ignored: true,
+          reason: 'Order missing or already activated',
+        });
         continue;
       }
 
       if (amount < order.amount) {
-        results.push({ orderCode: order.orderCode, ignored: true, reason: 'Insufficient transfer amount' });
+        await addWebhookLog({
+          provider,
+          orderCode: order.orderCode,
+          amount,
+          status: 'ignored',
+          message: `Insufficient transfer amount (${amount} < ${order.amount})`,
+          payload: summarizePayload(tx),
+        });
+        results.push({
+          orderCode: order.orderCode,
+          ignored: true,
+          reason: 'Insufficient transfer amount',
+        });
         continue;
       }
 
       try {
-        const updated = await processOrderActivation(order, 'Auto-approved via bank webhook');
+        const updated = await processOrderActivation(order, {
+          adminNote: 'Auto-approved via bank webhook',
+          paid: true,
+          source: provider,
+        });
+        await addWebhookLog({
+          provider,
+          orderCode: updated.orderCode,
+          amount,
+          status: 'activated',
+          message: 'Activated successfully via bank webhook',
+          payload: summarizePayload(tx),
+        });
         results.push({ orderCode: updated.orderCode, activated: true });
       } catch (err) {
-        results.push({ orderCode: order.orderCode, activated: false, error: err.message });
+        await addWebhookLog({
+          provider,
+          orderCode: order.orderCode,
+          amount,
+          status: 'paid_retry',
+          message: `Paid via bank webhook, activation failed: ${err.message}`,
+          payload: summarizePayload(tx),
+        });
+        results.push({
+          orderCode: order.orderCode,
+          activated: false,
+          paidPendingRetry: true,
+          error: err.message,
+        });
       }
     }
 
@@ -1134,16 +1771,25 @@ app.use((err, _req, res, _next) => {
 async function start() {
   try {
     await initDatabase();
+    await expireStaleOrders();
   } catch (err) {
     console.error('[DB] Failed to initialize PostgreSQL:', err.message);
     process.exit(1);
   }
+
+  const expiryTimer = setInterval(() => {
+    expireStaleOrders().catch((err) => {
+      console.error('[EXPIRY] Failed to expire stale orders:', err.message);
+    });
+  }, 60_000);
+  expiryTimer.unref();
 
   const server = app.listen(config.port, () => {
     console.log(`Locket Gold backend listening on http://localhost:${config.port}`);
   });
 
   const shutdown = async () => {
+    clearInterval(expiryTimer);
     server.close(async () => {
       await closeDatabase();
       process.exit(0);

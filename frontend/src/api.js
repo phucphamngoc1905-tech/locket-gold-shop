@@ -17,12 +17,32 @@ async function request(path, options = {}) {
   return data;
 }
 
+function adminHeaders(token) {
+  return { Authorization: `Bearer ${token}` };
+}
+
+function buildQuery(params = {}) {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && String(v).trim() !== '') {
+      sp.set(k, String(v).trim());
+    }
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const api = {
   getShopInfo: () => request('/api/shop-info'),
   getAuthConfig: () => request('/api/auth/config'),
   getPackages: () => request('/api/packages'),
   checkLocketProfile: (input) =>
     request(`/api/locket/check?input=${encodeURIComponent(input)}`),
+  validateCoupon: (code, packageId) =>
+    request('/api/coupons/validate', {
+      method: 'POST',
+      body: JSON.stringify({ code, packageId }),
+    }),
   register: (payload) =>
     request('/api/auth/register', {
       method: 'POST',
@@ -73,44 +93,108 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ password }),
     }),
-  adminGetOrders: (password, status = '') =>
-    request(`/api/admin/orders${status ? `?status=${encodeURIComponent(status)}` : ''}`, {
-      headers: { 'x-admin-password': password },
-    }),
-  adminApproveOrder: (password, orderCode, note = '') =>
+  adminGetOrders: (token, filters = {}) => {
+    const query = typeof filters === 'string' ? { status: filters } : filters;
+    return request(`/api/admin/orders${buildQuery(query)}`, {
+      headers: adminHeaders(token),
+    });
+  },
+  adminExportOrdersCsv: async (token, filters = {}) => {
+    const res = await fetch(`${API_BASE}/api/admin/orders/export${buildQuery(filters)}`, {
+      headers: adminHeaders(token),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const err = new Error(data?.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return res.blob();
+  },
+  adminApproveOrder: (token, orderCode, note = '') =>
     request(`/api/admin/orders/${encodeURIComponent(orderCode)}/approve`, {
       method: 'POST',
-      headers: { 'x-admin-password': password },
+      headers: adminHeaders(token),
       body: JSON.stringify({ note }),
     }),
-  adminRejectOrder: (password, orderCode, reason = '') =>
+  adminRetryOrder: (token, orderCode, note = '') =>
+    request(`/api/admin/orders/${encodeURIComponent(orderCode)}/retry`, {
+      method: 'POST',
+      headers: adminHeaders(token),
+      body: JSON.stringify({ note }),
+    }),
+  adminRejectOrder: (token, orderCode, reason = '') =>
     request(`/api/admin/orders/${encodeURIComponent(orderCode)}/reject`, {
       method: 'POST',
-      headers: { 'x-admin-password': password },
+      headers: adminHeaders(token),
       body: JSON.stringify({ reason }),
     }),
-  adminGetPackages: (password) =>
+  adminGetPackages: (token) =>
     request('/api/admin/packages', {
-      headers: { 'x-admin-password': password },
+      headers: adminHeaders(token),
     }),
-  adminUpdatePackage: (password, packageId, payload) =>
+  adminUpdatePackage: (token, packageId, payload) =>
     request(`/api/admin/packages/${encodeURIComponent(packageId)}`, {
       method: 'PUT',
-      headers: { 'x-admin-password': password },
+      headers: adminHeaders(token),
       body: JSON.stringify(payload),
     }),
-  adminGetSettings: (password) =>
-    request('/api/admin/settings', {
-      headers: { 'x-admin-password': password },
+  adminGetCoupons: (token) =>
+    request('/api/admin/coupons', {
+      headers: adminHeaders(token),
     }),
-  adminUpdateSettings: (password, payload) =>
+  adminSaveCoupon: (token, payload) =>
+    request('/api/admin/coupons', {
+      method: 'POST',
+      headers: adminHeaders(token),
+      body: JSON.stringify(payload),
+    }),
+  adminUpdateCoupon: (token, code, payload) =>
+    request(`/api/admin/coupons/${encodeURIComponent(code)}`, {
+      method: 'PUT',
+      headers: adminHeaders(token),
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteCoupon: (token, code) =>
+    request(`/api/admin/coupons/${encodeURIComponent(code)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(token),
+    }),
+  adminGetWebhookLogs: (token, filters = {}) =>
+    request(`/api/admin/webhook-logs${buildQuery(filters)}`, {
+      headers: adminHeaders(token),
+    }),
+  adminGetSettings: (token) =>
+    request('/api/admin/settings', {
+      headers: adminHeaders(token),
+    }),
+  adminUpdateSettings: (token, payload) =>
     request('/api/admin/settings', {
       method: 'PUT',
-      headers: { 'x-admin-password': password },
+      headers: adminHeaders(token),
       body: JSON.stringify(payload),
+    }),
+  adminTestAlert: (token, discordWebhookUrl = '') =>
+    request('/api/admin/settings/test-alert', {
+      method: 'POST',
+      headers: adminHeaders(token),
+      body: JSON.stringify({ discordWebhookUrl }),
     }),
 };
 
 export function formatVnd(amount) {
   return `${Number(amount || 0).toLocaleString('vi-VN')} đ`;
+}
+
+export function getWarrantyInfo(order) {
+  if (!order || order.status !== 'activated') return null;
+  if (!order.days || !order.expiresAt) {
+    return { lifetime: true, expired: false, daysLeft: null, label: 'Vĩnh viễn' };
+  }
+  const diffMs = new Date(order.expiresAt).getTime() - Date.now();
+  const daysLeft = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+  if (daysLeft <= 0) {
+    return { lifetime: false, expired: true, daysLeft: 0, label: 'Đã hết hạn' };
+  }
+  return { lifetime: false, expired: false, daysLeft, label: `Còn ${daysLeft} ngày` };
 }

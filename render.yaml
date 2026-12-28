@@ -33,3 +33,5 @@ services:
         sync: false
       - key: PAYOS_CHECKSUM_KEY
         sync: false
+      - key: DISCORD_WEBHOOK_URL
+        sync: false

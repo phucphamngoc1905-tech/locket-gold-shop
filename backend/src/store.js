@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,8 @@ const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const PACKAGES_FILE = path.join(DATA_DIR, 'packages.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const COUPONS_FILE = path.join(DATA_DIR, 'coupons.json');
+const WEBHOOK_LOGS_FILE = path.join(DATA_DIR, 'webhook_logs.json');
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -50,6 +53,9 @@ function defaultSettingsObj() {
     payosClientId: config.payos.clientId,
     payosApiKey: config.payos.apiKey,
     payosChecksumKey: config.payos.checksumKey,
+    discordWebhookUrl: config.discordWebhookUrl || '',
+    orderExpireMinutes: 60,
+    warrantyNote: 'Bảo hành đầy đủ theo thời hạn gói. Hỗ trợ tải lại hồ sơ miễn phí khi đổi máy.',
   };
 }
 
@@ -63,16 +69,21 @@ function mapOrderRow(row) {
   if (!row) return null;
   return {
     orderCode: row.order_code,
-    payosOrderCode: row.payos_order_code !== null && row.payos_order_code !== undefined
-      ? Number(row.payos_order_code)
-      : null,
+    payosOrderCode:
+      row.payos_order_code !== null && row.payos_order_code !== undefined
+        ? Number(row.payos_order_code)
+        : null,
     userId: row.user_id || null,
     username: row.username,
     rawInput: row.raw_input || '',
     packageId: row.package_id,
     packageName: row.package_name,
     days: row.days === null || row.days === undefined ? null : Number(row.days),
+    originalAmount: Number(row.original_amount ?? row.amount ?? 0),
+    couponCode: row.coupon_code || null,
+    discountAmount: Number(row.discount_amount || 0),
     amount: Number(row.amount || 0),
+    costPrice: Number(row.cost_price || 0),
     os: row.os || 'ios',
     mitmApps: Array.isArray(row.mitm_apps) ? row.mitm_apps : [],
     contact: row.contact || '',
@@ -81,9 +92,13 @@ function mapOrderRow(row) {
     payment: row.payment || {},
     activationResult: row.activation_result ?? null,
     activationError: row.activation_error ?? null,
+    retryCount: Number(row.retry_count || 0),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
+    paidAt: toIso(row.paid_at),
     activatedAt: toIso(row.activated_at),
+    expiresAt: toIso(row.expires_at),
+    paymentExpiresAt: toIso(row.payment_expires_at),
   };
 }
 
@@ -96,6 +111,7 @@ function mapPackageRow(row) {
     days: row.days === null || row.days === undefined ? null : Number(row.days),
     price: Number(row.price || 0),
     originalPrice: Number(row.original_price || 0),
+    costPrice: Number(row.cost_price || 0),
     features: Array.isArray(row.features) ? row.features : [],
     active: Boolean(row.active),
   };
@@ -116,6 +132,73 @@ function mapUserRow(row) {
   };
 }
 
+function mapCouponRow(row) {
+  if (!row) return null;
+  return {
+    code: row.code,
+    type: row.type || 'fixed',
+    value: Number(row.value || 0),
+    maxDiscount:
+      row.max_discount === null || row.max_discount === undefined ? null : Number(row.max_discount),
+    minAmount: Number(row.min_amount || 0),
+    maxUses: row.max_uses === null || row.max_uses === undefined ? null : Number(row.max_uses),
+    usedCount: Number(row.used_count || 0),
+    expiresAt: toIso(row.expires_at),
+    active: Boolean(row.active),
+    createdAt: toIso(row.created_at),
+  };
+}
+
+function mapWebhookLogRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    provider: row.provider,
+    orderCode: row.order_code || null,
+    amount: Number(row.amount || 0),
+    status: row.status,
+    message: row.message || '',
+    payload: row.payload || {},
+    createdAt: toIso(row.created_at),
+  };
+}
+
+export async function expireStaleOrders() {
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  if (isDatabaseConfigured()) {
+    const { rowCount } = await getPool().query(
+      `UPDATE orders
+       SET status = 'expired',
+           activation_error = COALESCE(activation_error, 'Đơn hàng hết hạn thanh toán'),
+           updated_at = NOW()
+       WHERE status = 'pending_payment'
+         AND amount > 0
+         AND payment_expires_at IS NOT NULL
+         AND payment_expires_at <= NOW()`
+    );
+    return rowCount || 0;
+  }
+
+  const orders = readJson(ORDERS_FILE, []);
+  let changed = 0;
+  for (const o of orders) {
+    if (
+      o.status === 'pending_payment' &&
+      Number(o.amount || 0) > 0 &&
+      o.paymentExpiresAt &&
+      new Date(o.paymentExpiresAt).getTime() <= nowMs
+    ) {
+      o.status = 'expired';
+      o.activationError = o.activationError || 'Đơn hàng hết hạn thanh toán';
+      o.updatedAt = nowIso;
+      changed += 1;
+    }
+  }
+  if (changed > 0) writeJson(ORDERS_FILE, orders);
+  return changed;
+}
+
 export async function getOrders() {
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query('SELECT * FROM orders ORDER BY created_at DESC');
@@ -134,57 +217,6 @@ export async function getOrdersByUserId(userId) {
     return rows.map(mapOrderRow);
   }
   return readJson(ORDERS_FILE, []).filter((o) => o.userId === userId);
-}
-
-export async function saveOrders(orders) {
-  if (isDatabaseConfigured()) {
-    const p = getPool();
-    for (const o of orders) {
-      await p.query(
-        `INSERT INTO orders (
-          order_code, payos_order_code, user_id, username, raw_input, package_id, package_name,
-          days, amount, os, mitm_apps, contact, note, status, payment,
-          activation_result, activation_error, created_at, updated_at, activated_at
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, $10, $11::jsonb, $12, $13, $14, $15::jsonb,
-          $16::jsonb, $17, $18, $19, $20
-        )
-        ON CONFLICT (order_code) DO UPDATE SET
-          status = EXCLUDED.status,
-          activation_result = EXCLUDED.activation_result,
-          activation_error = EXCLUDED.activation_error,
-          updated_at = EXCLUDED.updated_at,
-          activated_at = EXCLUDED.activated_at`,
-        [
-          o.orderCode,
-          o.payosOrderCode ?? null,
-          o.userId ?? null,
-          o.username,
-          o.rawInput || '',
-          o.packageId,
-          o.packageName,
-          o.days ?? null,
-          Number(o.amount || 0),
-          o.os || 'ios',
-          JSON.stringify(o.mitmApps || []),
-          o.contact || '',
-          o.note || '',
-          o.status,
-          JSON.stringify(o.payment || {}),
-          o.activationResult !== null && o.activationResult !== undefined
-            ? JSON.stringify(o.activationResult)
-            : null,
-          o.activationError ?? null,
-          o.createdAt || new Date().toISOString(),
-          o.updatedAt || new Date().toISOString(),
-          o.activatedAt ?? null,
-        ]
-      );
-    }
-    return;
-  }
-  writeJson(ORDERS_FILE, orders);
 }
 
 export async function findOrderByCode(orderCode) {
@@ -224,7 +256,7 @@ export async function hasUsedFreeTrial({ userId, username, excludeOrderCode = ''
     const { rows } = await getPool().query(
       `SELECT 1 FROM orders
        WHERE package_id = 'trial'
-         AND status IN ('activated', 'pending_payment')
+         AND status IN ('activated', 'paid_pending_activation', 'pending_payment')
          AND ($1 = '' OR order_code <> $1)
          AND (
            ($2 <> '' AND user_id = $2)
@@ -238,7 +270,9 @@ export async function hasUsedFreeTrial({ userId, username, excludeOrderCode = ''
 
   return readJson(ORDERS_FILE, []).some((o) => {
     if (o.packageId !== 'trial') return false;
-    if (o.status !== 'activated' && o.status !== 'pending_payment') return false;
+    if (!['activated', 'paid_pending_activation', 'pending_payment'].includes(o.status)) {
+      return false;
+    }
     if (excluded && o.orderCode === excluded) return false;
     const sameUser = Boolean(userId && o.userId === userId);
     const sameLocket = Boolean(cleanUser && String(o.username || '').toLowerCase() === cleanUser);
@@ -251,12 +285,16 @@ export async function createOrder(order) {
     const { rows } = await getPool().query(
       `INSERT INTO orders (
         order_code, payos_order_code, user_id, username, raw_input, package_id, package_name,
-        days, amount, os, mitm_apps, contact, note, status, payment,
-        activation_result, activation_error, created_at, updated_at, activated_at
+        days, original_amount, coupon_code, discount_amount, amount, cost_price,
+        os, mitm_apps, contact, note, status, payment,
+        activation_result, activation_error, retry_count,
+        created_at, updated_at, paid_at, activated_at, expires_at, payment_expires_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11::jsonb, $12, $13, $14, $15::jsonb,
-        $16::jsonb, $17, $18, $19, $20
+        $8, $9, $10, $11, $12, $13,
+        $14, $15::jsonb, $16, $17, $18, $19::jsonb,
+        $20::jsonb, $21, $22,
+        $23, $24, $25, $26, $27, $28
       ) RETURNING *`,
       [
         order.orderCode,
@@ -267,7 +305,11 @@ export async function createOrder(order) {
         order.packageId,
         order.packageName,
         order.days ?? null,
+        Number(order.originalAmount ?? order.amount ?? 0),
+        order.couponCode || null,
+        Number(order.discountAmount || 0),
         Number(order.amount || 0),
+        Number(order.costPrice || 0),
         order.os || 'ios',
         JSON.stringify(order.mitmApps || []),
         order.contact || '',
@@ -278,9 +320,13 @@ export async function createOrder(order) {
           ? JSON.stringify(order.activationResult)
           : null,
         order.activationError ?? null,
+        Number(order.retryCount || 0),
         order.createdAt || new Date().toISOString(),
         order.updatedAt || new Date().toISOString(),
+        order.paidAt ?? null,
         order.activatedAt ?? null,
+        order.expiresAt ?? null,
+        order.paymentExpiresAt ?? null,
       ]
     );
     return mapOrderRow(rows[0]);
@@ -310,9 +356,14 @@ export async function updateOrder(orderCode, patch) {
         '::jsonb',
       ],
       activationError: ['activation_error', (v) => v ?? null],
+      retryCount: ['retry_count', (v) => Number(v || 0)],
+      paidAt: ['paid_at', (v) => v ?? null],
       activatedAt: ['activated_at', (v) => v ?? null],
+      expiresAt: ['expires_at', (v) => v ?? null],
+      paymentExpiresAt: ['payment_expires_at', (v) => v ?? null],
       note: ['note', (v) => String(v || '')],
       contact: ['contact', (v) => String(v || '')],
+      costPrice: ['cost_price', (v) => Number(v || 0)],
     };
 
     for (const [key, [col, transform, cast = '']] of Object.entries(columnMap)) {
@@ -350,7 +401,10 @@ export async function getRetailPackages() {
     );
     return rows.length > 0 ? rows.map(mapPackageRow) : structuredClone(DEFAULT_RETAIL_PACKAGES);
   }
-  return readJson(PACKAGES_FILE, DEFAULT_RETAIL_PACKAGES);
+  return readJson(PACKAGES_FILE, DEFAULT_RETAIL_PACKAGES).map((p) => ({
+    ...p,
+    costPrice: Number(p.costPrice || 0),
+  }));
 }
 
 export async function saveRetailPackages(packages) {
@@ -359,14 +413,15 @@ export async function saveRetailPackages(packages) {
     for (let i = 0; i < packages.length; i += 1) {
       const pkg = packages[i];
       await p.query(
-        `INSERT INTO packages (package_id, name, badge, days, price, original_price, features, active, sort_order, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, NOW())
+        `INSERT INTO packages (package_id, name, badge, days, price, original_price, cost_price, features, active, sort_order, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, NOW())
          ON CONFLICT (package_id) DO UPDATE SET
            name = EXCLUDED.name,
            badge = EXCLUDED.badge,
            days = EXCLUDED.days,
            price = EXCLUDED.price,
            original_price = EXCLUDED.original_price,
+           cost_price = EXCLUDED.cost_price,
            features = EXCLUDED.features,
            active = EXCLUDED.active,
            sort_order = EXCLUDED.sort_order,
@@ -378,6 +433,7 @@ export async function saveRetailPackages(packages) {
           pkg.days ?? null,
           Number(pkg.price || 0),
           Number(pkg.originalPrice || 0),
+          Number(pkg.costPrice || 0),
           JSON.stringify(pkg.features || []),
           Boolean(pkg.active),
           i,
@@ -469,4 +525,200 @@ export async function createUser(user) {
   users.push(user);
   writeJson(USERS_FILE, users);
   return user;
+}
+
+// ---------- Coupons ----------
+
+export async function getCoupons() {
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query('SELECT * FROM coupons ORDER BY created_at DESC');
+    return rows.map(mapCouponRow);
+  }
+  return readJson(COUPONS_FILE, []);
+}
+
+export async function findCouponByCode(code) {
+  const norm = String(code || '').trim().toUpperCase();
+  if (!norm) return null;
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query('SELECT * FROM coupons WHERE code = $1 LIMIT 1', [norm]);
+    return mapCouponRow(rows[0]);
+  }
+  return readJson(COUPONS_FILE, []).find((c) => c.code === norm) || null;
+}
+
+export async function upsertCoupon(coupon) {
+  const norm = String(coupon.code || '').trim().toUpperCase();
+  const normalized = {
+    code: norm,
+    type: coupon.type === 'percent' ? 'percent' : 'fixed',
+    value: Math.max(0, Math.round(Number(coupon.value || 0))),
+    maxDiscount:
+      coupon.maxDiscount === null || coupon.maxDiscount === '' || coupon.maxDiscount === undefined
+        ? null
+        : Math.max(0, Math.round(Number(coupon.maxDiscount))),
+    minAmount: Math.max(0, Math.round(Number(coupon.minAmount || 0))),
+    maxUses:
+      coupon.maxUses === null || coupon.maxUses === '' || coupon.maxUses === undefined
+        ? null
+        : Math.max(1, Math.round(Number(coupon.maxUses))),
+    usedCount: Math.max(0, Math.round(Number(coupon.usedCount || 0))),
+    expiresAt: coupon.expiresAt ? new Date(coupon.expiresAt).toISOString() : null,
+    active: coupon.active !== undefined ? Boolean(coupon.active) : true,
+    createdAt: coupon.createdAt || new Date().toISOString(),
+  };
+
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      `INSERT INTO coupons (code, type, value, max_discount, min_amount, max_uses, used_count, expires_at, active, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (code) DO UPDATE SET
+         type = EXCLUDED.type,
+         value = EXCLUDED.value,
+         max_discount = EXCLUDED.max_discount,
+         min_amount = EXCLUDED.min_amount,
+         max_uses = EXCLUDED.max_uses,
+         expires_at = EXCLUDED.expires_at,
+         active = EXCLUDED.active
+       RETURNING *`,
+      [
+        normalized.code,
+        normalized.type,
+        normalized.value,
+        normalized.maxDiscount,
+        normalized.minAmount,
+        normalized.maxUses,
+        normalized.usedCount,
+        normalized.expiresAt,
+        normalized.active,
+        normalized.createdAt,
+      ]
+    );
+    return mapCouponRow(rows[0]);
+  }
+
+  const coupons = readJson(COUPONS_FILE, []);
+  const idx = coupons.findIndex((c) => c.code === norm);
+  if (idx === -1) {
+    coupons.unshift(normalized);
+  } else {
+    coupons[idx] = { ...coupons[idx], ...normalized, usedCount: coupons[idx].usedCount || 0 };
+  }
+  writeJson(COUPONS_FILE, coupons);
+  return idx === -1 ? normalized : coupons[idx];
+}
+
+export async function incrementCouponUsage(code) {
+  const norm = String(code || '').trim().toUpperCase();
+  if (!norm) return null;
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      `UPDATE coupons
+       SET used_count = used_count + 1
+       WHERE code = $1
+         AND active = TRUE
+         AND (max_uses IS NULL OR used_count < max_uses)
+         AND (expires_at IS NULL OR expires_at > NOW())
+       RETURNING *`,
+      [norm]
+    );
+    return mapCouponRow(rows[0]);
+  }
+  const coupons = readJson(COUPONS_FILE, []);
+  const idx = coupons.findIndex((c) => c.code === norm);
+  if (idx === -1) return null;
+  const c = coupons[idx];
+  if (!c.active) return null;
+  if (c.maxUses !== null && c.maxUses !== undefined && c.usedCount >= c.maxUses) return null;
+  if (c.expiresAt && new Date(c.expiresAt).getTime() <= Date.now()) return null;
+  coupons[idx] = { ...c, usedCount: Number(c.usedCount || 0) + 1 };
+  writeJson(COUPONS_FILE, coupons);
+  return coupons[idx];
+}
+
+export async function deleteCoupon(code) {
+  const norm = String(code || '').trim().toUpperCase();
+  if (isDatabaseConfigured()) {
+    const { rowCount } = await getPool().query('DELETE FROM coupons WHERE code = $1', [norm]);
+    return rowCount > 0;
+  }
+  const coupons = readJson(COUPONS_FILE, []);
+  const next = coupons.filter((c) => c.code !== norm);
+  if (next.length === coupons.length) return false;
+  writeJson(COUPONS_FILE, next);
+  return true;
+}
+
+// ---------- Webhook Logs ----------
+
+export async function addWebhookLog({ provider, orderCode = null, amount = 0, status, message = '', payload = {} }) {
+  const entry = {
+    id: `wh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    provider: String(provider || 'bank'),
+    orderCode: orderCode ? String(orderCode).toUpperCase() : null,
+    amount: Number(amount || 0),
+    status: String(status || 'ignored'),
+    message: String(message || '').slice(0, 500),
+    payload: payload && typeof payload === 'object' ? payload : {},
+    createdAt: new Date().toISOString(),
+  };
+
+  if (isDatabaseConfigured()) {
+    try {
+      await getPool().query(
+        `INSERT INTO webhook_logs (id, provider, order_code, amount, status, message, payload, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+        [
+          entry.id,
+          entry.provider,
+          entry.orderCode,
+          entry.amount,
+          entry.status,
+          entry.message,
+          JSON.stringify(entry.payload),
+          entry.createdAt,
+        ]
+      );
+    } catch {
+      // Never break webhook response if audit logging fails
+    }
+    return entry;
+  }
+
+  const logs = readJson(WEBHOOK_LOGS_FILE, []);
+  logs.unshift(entry);
+  if (logs.length > 300) logs.length = 300;
+  writeJson(WEBHOOK_LOGS_FILE, logs);
+  return entry;
+}
+
+export async function getWebhookLogs({ limit = 100, status = '', orderCode = '' } = {}) {
+  const safeLimit = Math.min(Math.max(1, Number(limit || 100)), 300);
+  const normStatus = String(status || '').trim();
+  const normCode = String(orderCode || '').trim().toUpperCase();
+
+  if (isDatabaseConfigured()) {
+    const conds = [];
+    const vals = [];
+    if (normStatus) {
+      vals.push(normStatus);
+      conds.push(`status = $${vals.length}`);
+    }
+    if (normCode) {
+      vals.push(`%${normCode}%`);
+      conds.push(`UPPER(COALESCE(order_code, '')) LIKE $${vals.length}`);
+    }
+    vals.push(safeLimit);
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const { rows } = await getPool().query(
+      `SELECT * FROM webhook_logs ${where} ORDER BY created_at DESC LIMIT $${vals.length}`,
+      vals
+    );
+    return rows.map(mapWebhookLogRow);
+  }
+
+  let logs = readJson(WEBHOOK_LOGS_FILE, []);
+  if (normStatus) logs = logs.filter((l) => l.status === normStatus);
+  if (normCode) logs = logs.filter((l) => String(l.orderCode || '').toUpperCase().includes(normCode));
+  return logs.slice(0, safeLimit);
 }

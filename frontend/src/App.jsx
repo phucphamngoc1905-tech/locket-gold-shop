@@ -2,18 +2,24 @@ import { useEffect, useRef, useState } from 'react';
 import { Heart, LogOut, Phone, Store, User, X } from 'lucide-react';
 import Storefront from './components/Storefront';
 import AdminDashboard from './components/AdminDashboard';
-import { api, formatVnd } from './api';
+import { api, formatVnd, getWarrantyInfo } from './api';
 import { sendFirebasePhoneOtp, signInWithGooglePopup } from './firebase';
 
 export default function App() {
   const [page, setPage] = useState(() =>
     window.location.pathname.startsWith('/admin') ? 'admin' : 'shop'
   );
-  const [shopInfo, setShopInfo] = useState({ shopName: 'Locket Gold Store', supportZalo: '' });
+  const [shopInfo, setShopInfo] = useState({
+    shopName: 'Locket Gold Store',
+    supportZalo: '',
+    warrantyNote: '',
+  });
 
   const [token, setToken] = useState(() => localStorage.getItem('lg_user_token') || '');
   const [user, setUser] = useState(null);
   const [myOrders, setMyOrders] = useState([]);
+  const [orderToOpen, setOrderToOpen] = useState('');
+  const [renewPreset, setRenewPreset] = useState(null);
 
   const [authModal, setAuthModal] = useState(''); // 'login' | 'register' | 'phone' | 'orders' | ''
   const [nameInput, setNameInput] = useState('');
@@ -479,23 +485,75 @@ export default function App() {
                 Bạn chưa đặt đơn hàng nào khi đăng nhập.
               </p>
             ) : (
-              <div className="info-list" style={{ maxHeight: 360, overflowY: 'auto' }}>
-                {myOrders.map((o) => (
-                  <div key={o.orderCode} className="info-row">
-                    <div>
-                      <strong>#{o.orderCode}</strong> • @{o.username}
-                      <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                        {o.packageName} ({formatVnd(o.amount)})
+              <div className="info-list" style={{ maxHeight: 400, overflowY: 'auto' }}>
+                {myOrders.map((o) => {
+                  const warranty = getWarrantyInfo(o);
+                  return (
+                    <div key={o.orderCode} className="info-row" style={{ flexWrap: 'wrap' }}>
+                      <div style={{ flex: 1, minWidth: 180 }}>
+                        <strong>#{o.orderCode}</strong> • @{o.username}
+                        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                          {o.packageName} ({formatVnd(o.amount)})
+                          {o.couponCode ? ` • Mã ${o.couponCode}` : ''}
+                        </div>
+                        {warranty && (
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              marginTop: 3,
+                              color: warranty.expired ? '#fca5a5' : '#86efac',
+                            }}
+                          >
+                            Bảo hành: {warranty.label}
+                            {o.expiresAt
+                              ? ` (đến ${new Date(o.expiresAt).toLocaleDateString('vi-VN')})`
+                              : ''}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+                        <span className={`status-badge status-${o.status}`}>
+                          {o.status === 'pending_payment' && 'Chờ CK'}
+                          {o.status === 'paid_pending_activation' && 'Đã thu • Đang xử lý'}
+                          {o.status === 'activated' && 'Đã kích hoạt'}
+                          {o.status === 'failed' && 'Lỗi'}
+                          {o.status === 'cancelled' && 'Đã hủy'}
+                          {o.status === 'expired' && 'Hết hạn TT'}
+                        </span>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="mitm-mini-btn"
+                            onClick={() => {
+                              setOrderToOpen(o.orderCode);
+                              setAuthModal('');
+                            }}
+                          >
+                            {o.status === 'activated' ? 'Tải lại hồ sơ' : 'Xem đơn'}
+                          </button>
+                          <button
+                            type="button"
+                            className="mitm-mini-btn"
+                            style={{ borderColor: 'var(--border-gold)', color: 'var(--gold-strong)' }}
+                            onClick={() => {
+                              setRenewPreset({
+                                username: o.username,
+                                packageId: o.packageId === 'trial' ? '3_month' : o.packageId,
+                                os: o.os || 'ios',
+                                mitmApps: o.mitmApps?.length ? o.mitmApps : ['locket'],
+                                contact: o.contact || '',
+                                ts: Date.now(),
+                              });
+                              setAuthModal('');
+                            }}
+                          >
+                            Gia hạn
+                          </button>
+                        </div>
                       </div>
                     </div>
-                    <span className={`status-badge status-${o.status}`}>
-                      {o.status === 'pending_payment' && 'Chờ CK'}
-                      {o.status === 'activated' && 'Đã kích hoạt'}
-                      {o.status === 'failed' && 'Lỗi'}
-                      {o.status === 'cancelled' && 'Đã hủy'}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

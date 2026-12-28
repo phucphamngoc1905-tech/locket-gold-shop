@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS packages (
   days INTEGER,
   price INTEGER NOT NULL DEFAULT 0,
   original_price INTEGER NOT NULL DEFAULT 0,
+  cost_price INTEGER NOT NULL DEFAULT 0,
   features JSONB NOT NULL DEFAULT '[]'::jsonb,
   active BOOLEAN NOT NULL DEFAULT TRUE,
   sort_order INTEGER NOT NULL DEFAULT 0,
@@ -71,7 +72,11 @@ CREATE TABLE IF NOT EXISTS orders (
   package_id TEXT NOT NULL,
   package_name TEXT NOT NULL,
   days INTEGER,
+  original_amount INTEGER NOT NULL DEFAULT 0,
+  coupon_code TEXT,
+  discount_amount INTEGER NOT NULL DEFAULT 0,
   amount INTEGER NOT NULL DEFAULT 0,
+  cost_price INTEGER NOT NULL DEFAULT 0,
   os TEXT NOT NULL DEFAULT 'ios',
   mitm_apps JSONB NOT NULL DEFAULT '[]'::jsonb,
   contact TEXT NOT NULL DEFAULT '',
@@ -80,16 +85,57 @@ CREATE TABLE IF NOT EXISTS orders (
   payment JSONB NOT NULL DEFAULT '{}'::jsonb,
   activation_result JSONB,
   activation_error TEXT,
+  retry_count INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  activated_at TIMESTAMPTZ
+  paid_at TIMESTAMPTZ,
+  activated_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ,
+  payment_expires_at TIMESTAMPTZ
 );
+
+ALTER TABLE packages ADD COLUMN IF NOT EXISTS cost_price INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS original_amount INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS coupon_code TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount_amount INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS cost_price INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_expires_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_username ON orders(LOWER(username));
 CREATE INDEX IF NOT EXISTS idx_orders_payos_code ON orders(payos_order_code) WHERE payos_order_code IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS coupons (
+  code TEXT PRIMARY KEY,
+  type TEXT NOT NULL DEFAULT 'fixed',
+  value INTEGER NOT NULL DEFAULT 0,
+  max_discount INTEGER,
+  min_amount INTEGER NOT NULL DEFAULT 0,
+  max_uses INTEGER,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS webhook_logs (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  order_code TEXT,
+  amount INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_logs_created_at ON webhook_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_webhook_logs_order_code ON webhook_logs(order_code) WHERE order_code IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -108,14 +154,13 @@ export async function initDatabase() {
   const p = getPool();
   await p.query(SCHEMA_SQL);
 
-  // Seed default packages if table is empty
   const { rows } = await p.query('SELECT COUNT(*)::int AS count FROM packages');
   if (rows[0].count === 0) {
     for (let i = 0; i < DEFAULT_RETAIL_PACKAGES.length; i += 1) {
       const pkg = DEFAULT_RETAIL_PACKAGES[i];
       await p.query(
-        `INSERT INTO packages (package_id, name, badge, days, price, original_price, features, active, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
+        `INSERT INTO packages (package_id, name, badge, days, price, original_price, cost_price, features, active, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
          ON CONFLICT (package_id) DO NOTHING`,
         [
           pkg.packageId,
@@ -124,6 +169,7 @@ export async function initDatabase() {
           pkg.days,
           Number(pkg.price || 0),
           Number(pkg.originalPrice || 0),
+          Number(pkg.costPrice || 0),
           JSON.stringify(pkg.features || []),
           Boolean(pkg.active),
           i,
@@ -132,7 +178,6 @@ export async function initDatabase() {
     }
   }
 
-  // Seed default shop settings if not present
   const defaultSettings = {
     shopName: 'Locket Gold Store',
     bankId: config.bank.id,
@@ -144,6 +189,9 @@ export async function initDatabase() {
     payosClientId: config.payos.clientId,
     payosApiKey: config.payos.apiKey,
     payosChecksumKey: config.payos.checksumKey,
+    discordWebhookUrl: config.discordWebhookUrl || '',
+    orderExpireMinutes: 60,
+    warrantyNote: 'Bảo hành đầy đủ theo thời hạn gói. Hỗ trợ tải lại hồ sơ miễn phí khi đổi máy.',
   };
 
   await p.query(

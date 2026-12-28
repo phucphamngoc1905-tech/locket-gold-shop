@@ -3,6 +3,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Crown,
   ExternalLink,
@@ -11,14 +12,31 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Tag,
   Wifi,
   X,
 } from 'lucide-react';
-import { api, formatVnd } from '../api';
+import { api, formatVnd, getWarrantyInfo } from '../api';
+
+const SETUP_STEPS_IOS = [
+  'Mở link tải hồ sơ DNS (.mobileconfig) bằng trình duyệt Safari (không dùng Chrome/Zalo).',
+  'Khi iPhone hiện "Đã tải về hồ sơ", nhấn Cho phép.',
+  'Vào Cài đặt → Đã tải về hồ sơ (hoặc VPN & Quản lý thiết bị) → chọn hồ sơ Locket Gold.',
+  'Nhấn Cài đặt ở góc trên bên phải và nhập mật khẩu khóa máy (nếu hỏi).',
+  'Đóng hẳn app Locket rồi mở lại để nhận vương miện Gold & đầy đủ tính năng!',
+];
+
+const SETUP_STEPS_ANDROID = [
+  'Nhấn nút tải file ứng dụng Locket Gold (.apk) ở trên.',
+  'Khi điện thoại hỏi, bật "Cho phép cài đặt từ nguồn không xác định".',
+  'Gỡ bản Locket gốc (nếu báo xung đột chữ ký), sau đó cài đặt file .apk vừa tải.',
+  'Mở app Locket Gold và đăng nhập đúng tài khoản @username của bạn.',
+];
 
 const MITM_APPS = [
   { id: 'locket', label: '💛 Locket Gold (mặc định)', locked: true },
@@ -169,7 +187,17 @@ function parseLocketPreview(raw) {
   return s.replace(/^@/, '').split(/[/?#\s]/)[0];
 }
 
-export default function Storefront({ authToken = '', authUser = null, onRequireAuth }) {
+export default function Storefront({
+  authToken = '',
+  authUser = null,
+  supportZalo = '',
+  warrantyNote = '',
+  orderToOpen = '',
+  onClearOrderToOpen,
+  renewPreset = null,
+  onClearRenewPreset,
+  onRequireAuth,
+}) {
   const [packages, setPackages] = useState([]);
   const [selectedId, setSelectedId] = useState('3_month');
   const [locketInput, setLocketInput] = useState('');
@@ -180,9 +208,15 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
   const [contact, setContact] = useState('');
   const [note, setNote] = useState('');
 
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState(null);
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [couponError, setCouponError] = useState('');
+
   const [activeTab, setActiveTab] = useState('frames');
   const [activePresetIdx, setActivePresetIdx] = useState(0);
   const [openFaq, setOpenFaq] = useState(0);
+  const [showPolicy, setShowPolicy] = useState(false);
 
   const [loadingPkgs, setLoadingPkgs] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -191,6 +225,8 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
   const [copiedKey, setCopiedKey] = useState('');
   const [lookupCode, setLookupCode] = useState('');
   const [lookupError, setLookupError] = useState('');
+  const [checkedSteps, setCheckedSteps] = useState({});
+  const [countdownText, setCountdownText] = useState('');
 
   useEffect(() => {
     api
@@ -205,6 +241,12 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
       .catch((err) => setError(err.message))
       .finally(() => setLoadingPkgs(false));
   }, []);
+
+  // Reset mã giảm giá khi đổi gói
+  useEffect(() => {
+    setAppliedCoupon(null);
+    setCouponError('');
+  }, [selectedId]);
 
   // Tự động mở đơn hàng khi quay về từ PayOS (?order=LGxxxxxx)
   useEffect(() => {
@@ -225,6 +267,40 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
       .catch((err) => setLookupError(err.message));
   }, []);
 
+  // Mở đơn hàng từ modal "Đơn hàng của tôi"
+  useEffect(() => {
+    if (!orderToOpen) return;
+    api
+      .getOrder(orderToOpen, authToken)
+      .then((data) => {
+        if (data.order) {
+          setOrder(data.order);
+          setCheckedSteps({});
+          setTimeout(() => {
+            document.getElementById('order')?.scrollIntoView({ behavior: 'smooth' });
+          }, 120);
+        }
+      })
+      .catch((err) => setError(err.message))
+      .finally(() => onClearOrderToOpen?.());
+  }, [orderToOpen]);
+
+  // Gia hạn 1-click từ modal "Đơn hàng của tôi"
+  useEffect(() => {
+    if (!renewPreset) return;
+    setOrder(null);
+    setError('');
+    setLocketInput(renewPreset.username || '');
+    if (renewPreset.packageId) setSelectedId(renewPreset.packageId);
+    setOs(renewPreset.os === 'android' ? 'android' : 'ios');
+    setMitmApps(renewPreset.mitmApps?.length ? renewPreset.mitmApps : ['locket']);
+    if (renewPreset.contact) setContact(renewPreset.contact);
+    setTimeout(() => {
+      document.getElementById('order')?.scrollIntoView({ behavior: 'smooth' });
+    }, 120);
+    onClearRenewPreset?.();
+  }, [renewPreset]);
+
   useEffect(() => {
     if (!order || order.status !== 'pending_payment') return undefined;
     const timer = setInterval(async () => {
@@ -239,6 +315,28 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
     }, 4000);
     return () => clearInterval(timer);
   }, [order?.orderCode, order?.status, authToken]);
+
+  // Đếm ngược hạn thanh toán cho đơn chờ CK
+  useEffect(() => {
+    if (!order || order.status !== 'pending_payment' || !order.paymentExpiresAt) {
+      setCountdownText('');
+      return undefined;
+    }
+    const update = () => {
+      const diffMs = new Date(order.paymentExpiresAt).getTime() - Date.now();
+      if (diffMs <= 0) {
+        setCountdownText('00:00');
+        return;
+      }
+      const totalSec = Math.floor(diffMs / 1000);
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      setCountdownText(`${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`);
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [order?.orderCode, order?.status, order?.paymentExpiresAt]);
 
   const selectedPkg = packages.find((p) => p.packageId === selectedId);
   const currentPlayground = PLAYGROUND_TABS[activeTab];
@@ -313,14 +411,33 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
           mitmApps: os === 'ios' ? mitmApps : [],
           contact,
           note,
+          couponCode: appliedCoupon?.code || '',
         },
         authToken
       );
       setOrder(data.order);
+      setCheckedSteps({});
+      setAppliedCoupon(null);
+      setCouponInput('');
     } catch (err) {
       setError(err.message);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleApplyCoupon() {
+    if (!couponInput.trim() || !selectedPkg) return;
+    setCouponBusy(true);
+    setCouponError('');
+    try {
+      const res = await api.validateCoupon(couponInput.trim(), selectedPkg.packageId);
+      setAppliedCoupon(res);
+    } catch (err) {
+      setAppliedCoupon(null);
+      setCouponError(err.message);
+    } finally {
+      setCouponBusy(false);
     }
   }
 
@@ -927,11 +1044,75 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
                   />
                 </div>
 
+                {selectedPkg && selectedPkg.price > 0 && (
+                  <div className="field">
+                    <label>
+                      <Tag size={13} style={{ verticalAlign: 'text-bottom' }} /> Mã giảm giá (tùy chọn)
+                    </label>
+                    <div className="coupon-row">
+                      <input
+                        className="input mono"
+                        placeholder="VD: GIAM10K"
+                        value={couponInput}
+                        onChange={(e) => {
+                          setCouponInput(e.target.value.toUpperCase());
+                          if (couponError) setCouponError('');
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ whiteSpace: 'nowrap' }}
+                        disabled={couponBusy || !couponInput.trim()}
+                        onClick={handleApplyCoupon}
+                      >
+                        {couponBusy ? '...' : 'Áp dụng'}
+                      </button>
+                    </div>
+                    {couponError && (
+                      <div style={{ marginTop: 6, fontSize: 12.5, color: '#fca5a5' }}>
+                        {couponError}
+                      </div>
+                    )}
+                    {appliedCoupon && (
+                      <div className="coupon-applied">
+                        <span>
+                          Đã áp dụng <strong>{appliedCoupon.code}</strong> (-
+                          {formatVnd(appliedCoupon.discountAmount)})
+                        </span>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          style={{ color: '#fca5a5' }}
+                          onClick={() => {
+                            setAppliedCoupon(null);
+                            setCouponInput('');
+                          }}
+                        >
+                          Bỏ
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {selectedPkg && (
                   <div className="info-row" style={{ marginBottom: 14 }}>
-                    <span style={{ color: 'var(--muted)' }}>Gói: {selectedPkg.name}</span>
+                    <span style={{ color: 'var(--muted)' }}>
+                      Gói: {selectedPkg.name}
+                      {appliedCoupon && (
+                        <span style={{ display: 'block', fontSize: 12, color: '#86efac' }}>
+                          Giá gốc {formatVnd(selectedPkg.price)} • Giảm{' '}
+                          {formatVnd(appliedCoupon.discountAmount)}
+                        </span>
+                      )}
+                    </span>
                     <strong style={{ color: 'var(--gold-strong)', fontSize: 16 }}>
-                      {selectedPkg.price === 0 ? '0 đ' : formatVnd(selectedPkg.price)}
+                      {appliedCoupon
+                        ? formatVnd(appliedCoupon.finalAmount)
+                        : selectedPkg.price === 0
+                          ? '0 đ'
+                          : formatVnd(selectedPkg.price)}
                     </strong>
                   </div>
                 )}
@@ -969,11 +1150,21 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
                   </h2>
                   <span className={`status-badge status-${order.status}`}>
                     {order.status === 'pending_payment' && 'Chờ thanh toán'}
+                    {order.status === 'paid_pending_activation' && 'Đã thu • Đang xử lý'}
                     {order.status === 'activated' && 'Đã kích hoạt'}
                     {order.status === 'failed' && 'Kích hoạt lỗi'}
                     {order.status === 'cancelled' && 'Đã hủy'}
+                    {order.status === 'expired' && 'Hết hạn TT'}
                   </span>
                 </div>
+
+                {order.status === 'pending_payment' && countdownText && (
+                  <div style={{ marginBottom: 12 }}>
+                    <span className="countdown-pill mono">
+                      <Clock size={13} /> Hạn thanh toán còn: {countdownText}
+                    </span>
+                  </div>
+                )}
 
                 {error && <div className="alert alert-error">{error}</div>}
 
@@ -1065,11 +1256,44 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
                   </>
                 )}
 
+                {order.status === 'paid_pending_activation' && (
+                  <div className="alert alert-warn">
+                    <strong>Đã nhận thanh toán thành công!</strong> Hệ thống kích hoạt đang tạm bận
+                    hoặc quá tải. Admin đã nhận thông báo và sẽ kích hoạt lại cho{' '}
+                    <strong>@{order.username}</strong> sớm nhất — bạn{' '}
+                    <strong>không cần chuyển thêm tiền</strong>.
+                    {order.activationError && (
+                      <div style={{ fontSize: 12, marginTop: 6, opacity: 0.9 }}>
+                        Chi tiết tạm thời: {order.activationError}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {order.status === 'expired' && (
+                  <div className="alert alert-error">
+                    Đơn hàng đã quá thời gian chờ thanh toán nên tự động hết hạn. Vui lòng tạo đơn
+                    mới nếu bạn vẫn muốn nâng cấp.
+                  </div>
+                )}
+
                 {order.status === 'activated' && (
                   <div>
                     <div className="alert alert-success">
                       <CheckCircle2 size={16} style={{ verticalAlign: 'text-bottom' }} /> Thanh toán
                       thành công & đã kích hoạt Locket Gold cho <strong>@{order.username}</strong>!
+                      {(() => {
+                        const w = getWarrantyInfo(order);
+                        if (!w) return null;
+                        return (
+                          <div style={{ fontSize: 12.5, marginTop: 6 }}>
+                            Thời hạn bảo hành: <strong>{w.label}</strong>
+                            {order.expiresAt
+                              ? ` (đến ${new Date(order.expiresAt).toLocaleDateString('vi-VN')})`
+                              : ''}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {activationLinks.length > 0 ? (
@@ -1103,6 +1327,54 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
                         {JSON.stringify(order.activationResult, null, 2)}
                       </div>
                     )}
+
+                    <div className="setup-checklist">
+                      <div className="setup-checklist-title">
+                        Hướng dẫn cài đặt nhanh ({order.os === 'android' ? 'Android' : 'iOS'}) — Tích chọn để theo dõi:
+                      </div>
+                      {(order.os === 'android' ? SETUP_STEPS_ANDROID : SETUP_STEPS_IOS).map(
+                        (step, idx) => {
+                          const done = Boolean(checkedSteps[idx]);
+                          return (
+                            <label key={idx} className={`checklist-item ${done ? 'done' : ''}`}>
+                              <input
+                                type="checkbox"
+                                checked={done}
+                                onChange={() =>
+                                  setCheckedSteps((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                                }
+                              />
+                              <span>
+                                <strong>Bước {idx + 1}:</strong> {step}
+                              </span>
+                            </label>
+                          );
+                        }
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ flex: 1, fontSize: 12.5, padding: '8px 12px' }}
+                        onClick={() => copyText('support_msg', `Hỗ trợ đơn #${order.orderCode} (@${order.username})`)}
+                      >
+                        {copiedKey === 'support_msg' ? <Check size={14} /> : <RotateCcw size={14} />}
+                        {copiedKey === 'support_msg' ? 'Đã copy mã hỗ trợ' : 'Copy mã gửi hỗ trợ'}
+                      </button>
+                      {supportZalo && (
+                        <a
+                          href={supportZalo}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn"
+                          style={{ flex: 1, fontSize: 12.5, padding: '8px 12px' }}
+                        >
+                          Nhắn Zalo hỗ trợ <ExternalLink size={14} />
+                        </a>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1167,11 +1439,65 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
             <strong style={{ color: 'var(--text)' }}>Locket Gold Store</strong> · Giải pháp nâng cấp
             Locket Gold chuẩn DNS riêng cho iOS & Android
           </div>
-          <div className="mono" style={{ fontSize: 12 }}>
-            3 Tháng 15.000 ₫ · 6 Tháng 30.000 ₫ · 1 Năm 50.000 ₫ · Vĩnh Viễn 100.000 ₫
+          <div className="footer-links">
+            <button type="button" className="link-btn" onClick={() => setShowPolicy(true)}>
+              Điều khoản & Bảo hành
+            </button>
+            <span className="mono" style={{ fontSize: 12 }}>
+              3 Tháng 15.000 ₫ · 6 Tháng 30.000 ₫ · 1 Năm 50.000 ₫ · Vĩnh Viễn 100.000 ₫
+            </span>
           </div>
         </div>
       </footer>
+
+      {showPolicy && (
+        <div className="modal-backdrop" onClick={() => setShowPolicy(false)}>
+          <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 12,
+              }}
+            >
+              <h2 className="section-title" style={{ margin: 0 }}>
+                <ShieldCheck size={18} color="#ffd266" /> Điều khoản & Chính sách bảo hành
+              </h2>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: 6 }}
+                onClick={() => setShowPolicy(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div style={{ display: 'grid', gap: 10, fontSize: 13.5, color: 'var(--muted)' }}>
+              <p style={{ margin: 0 }}>
+                <strong style={{ color: 'var(--text)' }}>1. Chính sách bảo hành:</strong>{' '}
+                {warrantyNote ||
+                  'Bảo hành đầy đủ theo thời hạn gói đã mua. Hỗ trợ tải lại hồ sơ .mobileconfig hoặc .apk miễn phí khi khách đổi máy hoặc cập nhật hệ điều hành.'}
+              </p>
+              <p style={{ margin: 0 }}>
+                <strong style={{ color: 'var(--text)' }}>2. Quyền riêng tư & An toàn:</strong> Shop
+                tuyệt đối không yêu cầu mật khẩu Locket hay iCloud. Chỉ sử dụng username công khai
+                để tạo hồ sơ DNS riêng.
+              </p>
+              <p style={{ margin: 0 }}>
+                <strong style={{ color: 'var(--text)' }}>3. Thanh toán & Hoàn tiền:</strong> Vui
+                lòng chuyển đúng nội dung mã đơn <code className="mono">LGxxxxxx</code>. Nếu hệ
+                thống kích hoạt lỗi sau khi đã nhận tiền, shop ưu tiên thử kích hoạt lại hoặc hoàn
+                tiền 100% nếu không khắc phục được.
+              </p>
+              <p style={{ margin: 0 }}>
+                <strong style={{ color: 'var(--text)' }}>4. Gói dùng thử:</strong> Mỗi tài khoản và
+                mỗi username Locket chỉ được kích hoạt gói dùng thử miễn phí 1 lần duy nhất.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
