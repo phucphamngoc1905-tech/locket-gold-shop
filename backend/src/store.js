@@ -248,91 +248,216 @@ export async function findOrderByPayosCode(payosOrderCode) {
   );
 }
 
-export async function hasUsedFreeTrial({ userId, username, excludeOrderCode = '' }) {
+export async function hasUsedFreeTrial({ username }) {
   const cleanUser = String(username || '').trim().toLowerCase();
-  const excluded = String(excludeOrderCode || '').trim().toUpperCase();
+  if (!cleanUser) return false;
 
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query(
       `SELECT 1 FROM orders
        WHERE package_id = 'trial'
-         AND status IN ('activated', 'paid_pending_activation', 'pending_payment')
-         AND ($1 = '' OR order_code <> $1)
-         AND (
-           ($2 <> '' AND user_id = $2)
-           OR ($3 <> '' AND LOWER(username) = $3)
-         )
+         AND LOWER(username) = $1
        LIMIT 1`,
-      [excluded, userId || '', cleanUser]
+      [cleanUser]
     );
     return rows.length > 0;
   }
 
   return readJson(ORDERS_FILE, []).some((o) => {
     if (o.packageId !== 'trial') return false;
-    if (!['activated', 'paid_pending_activation', 'pending_payment'].includes(o.status)) {
-      return false;
-    }
-    if (excluded && o.orderCode === excluded) return false;
-    const sameUser = Boolean(userId && o.userId === userId);
-    const sameLocket = Boolean(cleanUser && String(o.username || '').toLowerCase() === cleanUser);
-    return sameUser || sameLocket;
+    return String(o.username || '').trim().toLowerCase() === cleanUser;
   });
+}
+
+function isFinitePackage(days) {
+  return days !== null && days !== undefined && Number(days) > 0;
+}
+
+function isLifetimeOrderActive(order, now = Date.now()) {
+  if (Number(order.days || 0) > 0) return false;
+  if (order.status === 'activated' || order.status === 'paid_pending_activation') return true;
+  return (
+    order.status === 'pending_payment' &&
+    (!order.paymentExpiresAt || new Date(order.paymentExpiresAt).getTime() > now)
+  );
+}
+
+export async function hasLifetimeOrder({ username }) {
+  const cleanUsername = String(username || '').trim().toLowerCase();
+  if (!cleanUsername) return false;
+
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      `SELECT 1 FROM orders
+       WHERE LOWER(username) = $1
+         AND COALESCE(days, 0) <= 0
+         AND (
+           status IN ('activated', 'paid_pending_activation')
+           OR (
+             status = 'pending_payment'
+             AND (payment_expires_at IS NULL OR payment_expires_at > NOW())
+           )
+         )
+       LIMIT 1`,
+      [cleanUsername]
+    );
+    return rows.length > 0;
+  }
+
+  return readJson(ORDERS_FILE, []).some(
+    (order) =>
+      String(order.username || '').trim().toLowerCase() === cleanUsername &&
+      isLifetimeOrderActive(order)
+  );
+}
+
+export class OrderRestrictionError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'OrderRestrictionError';
+    this.code = code;
+  }
+}
+
+async function enforceOrderRestrictions(queryable, order) {
+  const cleanUsername = String(order.username || '').trim().toLowerCase();
+  if (!cleanUsername) return;
+
+  if (order.packageId === 'trial') {
+    const { rows } = await queryable.query(
+      `SELECT 1 FROM orders
+       WHERE package_id = 'trial' AND LOWER(username) = $1
+       LIMIT 1`,
+      [cleanUsername]
+    );
+    if (rows.length > 0) {
+      throw new OrderRestrictionError(
+        'TRIAL_ALREADY_USED',
+        'Tài khoản Locket này đã sử dụng gói dùng thử. Mỗi tài khoản Locket chỉ được đăng ký gói dùng thử một lần.'
+      );
+    }
+  }
+
+  if (isFinitePackage(order.days)) {
+    const { rows } = await queryable.query(
+      `SELECT 1 FROM orders
+       WHERE LOWER(username) = $1
+         AND COALESCE(days, 0) <= 0
+         AND (
+           status IN ('activated', 'paid_pending_activation')
+           OR (
+             status = 'pending_payment'
+             AND (payment_expires_at IS NULL OR payment_expires_at > NOW())
+           )
+         )
+       LIMIT 1`,
+      [cleanUsername]
+    );
+    if (rows.length > 0) {
+      throw new OrderRestrictionError(
+        'LIFETIME_PLAN_RESTRICTION',
+        'Tài khoản Locket này đã có gói vĩnh viễn, nên không thể đăng ký gói có thời hạn ngắn hơn.'
+      );
+    }
+  }
 }
 
 export async function createOrder(order) {
   if (isDatabaseConfigured()) {
-    const { rows } = await getPool().query(
-      `INSERT INTO orders (
-        order_code, payos_order_code, user_id, username, raw_input, package_id, package_name,
-        days, original_amount, coupon_code, discount_amount, amount, cost_price,
-        os, mitm_apps, contact, note, status, payment,
-        activation_result, activation_error, retry_count,
-        created_at, updated_at, paid_at, activated_at, expires_at, payment_expires_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12, $13,
-        $14, $15::jsonb, $16, $17, $18, $19::jsonb,
-        $20::jsonb, $21, $22,
-        $23, $24, $25, $26, $27, $28
-      ) RETURNING *`,
-      [
-        order.orderCode,
-        order.payosOrderCode ?? null,
-        order.userId ?? null,
-        order.username,
-        order.rawInput || '',
-        order.packageId,
-        order.packageName,
-        order.days ?? null,
-        Number(order.originalAmount ?? order.amount ?? 0),
-        order.couponCode || null,
-        Number(order.discountAmount || 0),
-        Number(order.amount || 0),
-        Number(order.costPrice || 0),
-        order.os || 'ios',
-        JSON.stringify(order.mitmApps || []),
-        order.contact || '',
-        order.note || '',
-        order.status || 'pending_payment',
-        JSON.stringify(order.payment || {}),
-        order.activationResult !== null && order.activationResult !== undefined
-          ? JSON.stringify(order.activationResult)
-          : null,
-        order.activationError ?? null,
-        Number(order.retryCount || 0),
-        order.createdAt || new Date().toISOString(),
-        order.updatedAt || new Date().toISOString(),
-        order.paidAt ?? null,
-        order.activatedAt ?? null,
-        order.expiresAt ?? null,
-        order.paymentExpiresAt ?? null,
-      ]
-    );
-    return mapOrderRow(rows[0]);
+    const client = await getPool().connect();
+    try {
+      await client.query('BEGIN');
+      const cleanUsername = String(order.username || '').trim().toLowerCase();
+      if (cleanUsername) {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [cleanUsername]);
+      }
+      await enforceOrderRestrictions(client, order);
+
+      const { rows } = await client.query(
+        `INSERT INTO orders (
+          order_code, payos_order_code, user_id, username, raw_input, package_id, package_name,
+          days, original_amount, coupon_code, discount_amount, amount, cost_price,
+          os, mitm_apps, contact, note, status, payment,
+          activation_result, activation_error, retry_count,
+          created_at, updated_at, paid_at, activated_at, expires_at, payment_expires_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12, $13,
+          $14, $15::jsonb, $16, $17, $18, $19::jsonb,
+          $20::jsonb, $21, $22,
+          $23, $24, $25, $26, $27, $28
+        ) RETURNING *`,
+        [
+          order.orderCode,
+          order.payosOrderCode ?? null,
+          order.userId ?? null,
+          order.username,
+          order.rawInput || '',
+          order.packageId,
+          order.packageName,
+          order.days ?? null,
+          Number(order.originalAmount ?? order.amount ?? 0),
+          order.couponCode || null,
+          Number(order.discountAmount || 0),
+          Number(order.amount || 0),
+          Number(order.costPrice || 0),
+          order.os || 'ios',
+          JSON.stringify(order.mitmApps || []),
+          order.contact || '',
+          order.note || '',
+          order.status || 'pending_payment',
+          JSON.stringify(order.payment || {}),
+          order.activationResult !== null && order.activationResult !== undefined
+            ? JSON.stringify(order.activationResult)
+            : null,
+          order.activationError ?? null,
+          Number(order.retryCount || 0),
+          order.createdAt || new Date().toISOString(),
+          order.updatedAt || new Date().toISOString(),
+          order.paidAt ?? null,
+          order.activatedAt ?? null,
+          order.expiresAt ?? null,
+          order.paymentExpiresAt ?? null,
+        ]
+      );
+      await client.query('COMMIT');
+      return mapOrderRow(rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   const orders = readJson(ORDERS_FILE, []);
+  const cleanUsername = String(order.username || '').trim().toLowerCase();
+  if (
+    order.packageId === 'trial' &&
+    orders.some(
+      (entry) =>
+        entry.packageId === 'trial' &&
+        String(entry.username || '').trim().toLowerCase() === cleanUsername
+    )
+  ) {
+    throw new OrderRestrictionError(
+      'TRIAL_ALREADY_USED',
+      'Tài khoản Locket này đã sử dụng gói dùng thử. Mỗi tài khoản Locket chỉ được đăng ký gói dùng thử một lần.'
+    );
+  }
+  if (
+    isFinitePackage(order.days) &&
+    orders.some(
+      (entry) =>
+        String(entry.username || '').trim().toLowerCase() === cleanUsername &&
+        isLifetimeOrderActive(entry)
+    )
+  ) {
+    throw new OrderRestrictionError(
+      'LIFETIME_PLAN_RESTRICTION',
+      'Tài khoản Locket này đã có gói vĩnh viễn, nên không thể đăng ký gói có thời hạn ngắn hơn.'
+    );
+  }
   orders.unshift(order);
   writeJson(ORDERS_FILE, orders);
   return order;
@@ -634,6 +759,26 @@ export async function incrementCouponUsage(code) {
   coupons[idx] = { ...c, usedCount: Number(c.usedCount || 0) + 1 };
   writeJson(COUPONS_FILE, coupons);
   return coupons[idx];
+}
+
+export async function decrementCouponUsage(code) {
+  const norm = String(code || '').trim().toUpperCase();
+  if (!norm) return false;
+  if (isDatabaseConfigured()) {
+    const { rowCount } = await getPool().query(
+      `UPDATE coupons
+       SET used_count = GREATEST(used_count - 1, 0)
+       WHERE code = $1 AND used_count > 0`,
+      [norm]
+    );
+    return rowCount > 0;
+  }
+  const coupons = readJson(COUPONS_FILE, []);
+  const idx = coupons.findIndex((coupon) => coupon.code === norm);
+  if (idx < 0 || Number(coupons[idx].usedCount || 0) <= 0) return false;
+  coupons[idx] = { ...coupons[idx], usedCount: Number(coupons[idx].usedCount || 0) - 1 };
+  writeJson(COUPONS_FILE, coupons);
+  return true;
 }
 
 export async function deleteCoupon(code) {

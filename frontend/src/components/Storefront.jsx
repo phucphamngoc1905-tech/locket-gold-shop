@@ -227,6 +227,8 @@ export default function Storefront({
   const [lookupError, setLookupError] = useState('');
   const [checkedSteps, setCheckedSteps] = useState({});
   const [countdownText, setCountdownText] = useState('');
+  const [packageEligibility, setPackageEligibility] = useState(null);
+  const normalizedLocketUsername = parseLocketPreview(locketInput).trim().toLowerCase();
 
   useEffect(() => {
     api
@@ -241,6 +243,29 @@ export default function Storefront({
       .catch((err) => setError(err.message))
       .finally(() => setLoadingPkgs(false));
   }, []);
+
+  useEffect(() => {
+    if (!authToken || !/^[a-z0-9._]{2,40}$/.test(normalizedLocketUsername)) {
+      setPackageEligibility(null);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setPackageEligibility(null);
+    const timer = setTimeout(async () => {
+      try {
+        const data = await api.getOrderEligibility(normalizedLocketUsername, authToken);
+        if (!cancelled) setPackageEligibility(data.eligibility || null);
+      } catch {
+        if (!cancelled) setPackageEligibility(null);
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [authToken, normalizedLocketUsername]);
 
   // Reset mã giảm giá khi đổi gói
   useEffect(() => {
@@ -339,6 +364,21 @@ export default function Storefront({
   }, [order?.orderCode, order?.status, order?.paymentExpiresAt]);
 
   const selectedPkg = packages.find((p) => p.packageId === selectedId);
+  const currentPackageEligibility =
+    packageEligibility?.username === normalizedLocketUsername ? packageEligibility : null;
+
+  function getPackageRestriction(pkg) {
+    if (!currentPackageEligibility || !pkg) return '';
+    if (currentPackageEligibility.lifetimeOrder && Number(pkg.days || 0) > 0) {
+      return 'Tài khoản Locket này đã có gói vĩnh viễn nên không thể đăng ký gói có thời hạn.';
+    }
+    if (pkg.packageId === 'trial' && currentPackageEligibility.trialUsed) {
+      return 'Mỗi tài khoản Locket chỉ được đăng ký gói dùng thử một lần.';
+    }
+    return '';
+  }
+
+  const selectedPackageRestriction = getPackageRestriction(selectedPkg);
   const currentPlayground = PLAYGROUND_TABS[activeTab];
   const currentPreset =
     currentPlayground.presets[activePresetIdx] || currentPlayground.presets[0];
@@ -399,6 +439,10 @@ export default function Storefront({
     }
     if (locketProfile && locketProfile.valid === false) {
       setError(locketProfile.reason || 'Không tìm thấy tài khoản Locket này. Vui lòng kiểm tra lại.');
+      return;
+    }
+    if (selectedPackageRestriction) {
+      setError(selectedPackageRestriction);
       return;
     }
     setSubmitting(true);
@@ -769,12 +813,18 @@ export default function Storefront({
               <div className="packages-grid">
                 {packages.map((pkg) => {
                   const isActive = pkg.packageId === selectedId;
+                  const restriction = getPackageRestriction(pkg);
                   return (
                     <button
                       key={pkg.packageId}
                       type="button"
                       className={`pkg-card ${isActive ? 'active' : ''}`}
-                      onClick={() => setSelectedId(pkg.packageId)}
+                      disabled={Boolean(restriction)}
+                      title={restriction}
+                      style={restriction ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
+                      onClick={() => {
+                        if (!restriction) setSelectedId(pkg.packageId);
+                      }}
                     >
                       {pkg.badge && <span className="pkg-badge">{pkg.badge}</span>}
                       <div className="pkg-name">{pkg.name}</div>
@@ -794,6 +844,16 @@ export default function Storefront({
                     </button>
                   );
                 })}
+              </div>
+            )}
+            {currentPackageEligibility?.lifetimeOrder && (
+              <div className="alert" style={{ marginTop: 12 }}>
+                Tài khoản Locket này đã có gói vĩnh viễn. Các gói có thời hạn ngắn hơn đã bị khóa.
+              </div>
+            )}
+            {currentPackageEligibility?.trialUsed && !currentPackageEligibility?.lifetimeOrder && (
+              <div className="alert" style={{ marginTop: 12 }}>
+                Tài khoản Locket này đã dùng gói thử. Bạn vẫn có thể chọn các gói khác.
               </div>
             )}
           </div>
@@ -1121,7 +1181,7 @@ export default function Storefront({
                   type="submit"
                   className="btn btn-gold"
                   style={{ width: '100%', padding: '13px 16px', fontSize: 14.5 }}
-                  disabled={submitting || !selectedPkg}
+                  disabled={submitting || !selectedPkg || Boolean(selectedPackageRestriction)}
                 >
                   {submitting ? (
                     <>
