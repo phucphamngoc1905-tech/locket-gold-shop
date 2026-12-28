@@ -22,10 +22,10 @@ import {
   getCoupons,
   getOrders,
   getOrdersByUserId,
+  getLocketPlanLimits,
   getRetailPackages,
   getSettings,
   getWebhookLogs,
-  hasLifetimeOrder,
   hasUsedFreeTrial,
   incrementCouponUsage,
   saveRetailPackages,
@@ -754,15 +754,16 @@ app.get(
     }
 
     await expireStaleOrders();
-    const [trialUsed, lifetimeOrder] = await Promise.all([
+    const [trialUsed, planLimits] = await Promise.all([
       hasUsedFreeTrial({ username }),
-      hasLifetimeOrder({ username }),
+      getLocketPlanLimits({ username }),
     ]);
     return res.json({
       eligibility: {
         username: username.toLowerCase(),
         trialUsed,
-        lifetimeOrder,
+        lifetimeOrder: planLimits.hasLifetime,
+        maxActiveDays: planLimits.maxDays,
       },
     });
   })
@@ -825,10 +826,15 @@ app.post(
       });
     }
 
-    if (Number(pkg.days || 0) > 0 && await hasLifetimeOrder({ username })) {
-      return res.status(409).json({
-        error: 'Tài khoản Locket này đã có gói vĩnh viễn, nên không thể đăng ký gói có thời hạn ngắn hơn.',
-      });
+    if (Number(pkg.days || 0) > 0) {
+      const planLimits = await getLocketPlanLimits({ username });
+      if (planLimits.hasLifetime || planLimits.maxDays > Number(pkg.days)) {
+        return res.status(409).json({
+          error: planLimits.hasLifetime
+            ? 'Tài khoản Locket này đang có gói vĩnh viễn, nên không thể đăng ký gói có thời hạn.'
+            : `Tài khoản Locket này đang có gói ${planLimits.maxDays} ngày, nên không thể đăng ký gói có thời hạn ngắn hơn.`,
+        });
+      }
     }
 
     // Áp dụng mã giảm giá (nếu có)
@@ -952,7 +958,7 @@ app.post(
           console.error('[COUPON] Failed to roll back usage after order restriction:', couponErr.message);
         });
       }
-      if (err?.code === 'TRIAL_ALREADY_USED' || err?.code === 'LIFETIME_PLAN_RESTRICTION') {
+      if (err?.code === 'TRIAL_ALREADY_USED' || err?.code === 'PACKAGE_DURATION_RESTRICTION') {
         return res.status(409).json({ error: err.message });
       }
       throw err;
@@ -1043,10 +1049,15 @@ async function processOrderActivation(order, options = {}) {
       return latest;
     }
 
-    if (Number(order.days || 0) > 0 && await hasLifetimeOrder({ username: order.username })) {
-      throw new Error(
-        'Tài khoản Locket này đã có gói vĩnh viễn, nên không thể kích hoạt gói có thời hạn ngắn hơn.'
-      );
+    if (Number(order.days || 0) > 0) {
+      const planLimits = await getLocketPlanLimits({ username: order.username });
+      if (planLimits.hasLifetime || planLimits.maxDays > Number(order.days)) {
+        throw new Error(
+          planLimits.hasLifetime
+            ? 'Tài khoản Locket này đang có gói vĩnh viễn, nên không thể kích hoạt gói có thời hạn.'
+            : `Tài khoản Locket này đang có gói ${planLimits.maxDays} ngày, nên không thể kích hoạt gói có thời hạn ngắn hơn.`
+        );
+      }
     }
 
     const paidAt = latest?.paidAt || (paid ? new Date().toISOString() : null);
