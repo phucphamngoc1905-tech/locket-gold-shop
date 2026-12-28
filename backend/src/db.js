@@ -1,0 +1,167 @@
+import pg from 'pg';
+import { config, DEFAULT_RETAIL_PACKAGES } from './config.js';
+
+const { Pool } = pg;
+
+let pool = null;
+let initialized = false;
+
+function buildPoolConfig(databaseUrl) {
+  const isLocal =
+    databaseUrl.includes('localhost') ||
+    databaseUrl.includes('127.0.0.1') ||
+    databaseUrl.includes('sslmode=disable');
+
+  return {
+    connectionString: databaseUrl,
+    max: 10,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+    ...(isLocal ? {} : { ssl: { rejectUnauthorized: false } }),
+  };
+}
+
+export function isDatabaseConfigured() {
+  return Boolean(config.databaseUrl);
+}
+
+export function getPool() {
+  if (!config.databaseUrl) return null;
+  if (!pool) {
+    pool = new Pool(buildPoolConfig(config.databaseUrl));
+    pool.on('error', (err) => {
+      console.error('[DB] Unexpected PostgreSQL pool error:', err.message);
+    });
+  }
+  return pool;
+}
+
+export const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  identifier TEXT NOT NULL UNIQUE,
+  provider TEXT NOT NULL DEFAULT 'local',
+  firebase_uid TEXT,
+  google_sub TEXT,
+  phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  password_hash TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS packages (
+  package_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  badge TEXT NOT NULL DEFAULT '',
+  days INTEGER,
+  price INTEGER NOT NULL DEFAULT 0,
+  original_price INTEGER NOT NULL DEFAULT 0,
+  features JSONB NOT NULL DEFAULT '[]'::jsonb,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  order_code TEXT PRIMARY KEY,
+  payos_order_code BIGINT,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  username TEXT NOT NULL,
+  raw_input TEXT NOT NULL DEFAULT '',
+  package_id TEXT NOT NULL,
+  package_name TEXT NOT NULL,
+  days INTEGER,
+  amount INTEGER NOT NULL DEFAULT 0,
+  os TEXT NOT NULL DEFAULT 'ios',
+  mitm_apps JSONB NOT NULL DEFAULT '[]'::jsonb,
+  contact TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending_payment',
+  payment JSONB NOT NULL DEFAULT '{}'::jsonb,
+  activation_result JSONB,
+  activation_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  activated_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
+CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_username ON orders(LOWER(username));
+CREATE INDEX IF NOT EXISTS idx_orders_payos_code ON orders(payos_order_code) WHERE payos_order_code IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+`;
+
+export async function initDatabase() {
+  if (!config.databaseUrl) {
+    console.log('[DB] DATABASE_URL not set — using local JSON file storage.');
+    return { mode: 'json' };
+  }
+  if (initialized) return { mode: 'postgres' };
+
+  const p = getPool();
+  await p.query(SCHEMA_SQL);
+
+  // Seed default packages if table is empty
+  const { rows } = await p.query('SELECT COUNT(*)::int AS count FROM packages');
+  if (rows[0].count === 0) {
+    for (let i = 0; i < DEFAULT_RETAIL_PACKAGES.length; i += 1) {
+      const pkg = DEFAULT_RETAIL_PACKAGES[i];
+      await p.query(
+        `INSERT INTO packages (package_id, name, badge, days, price, original_price, features, active, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
+         ON CONFLICT (package_id) DO NOTHING`,
+        [
+          pkg.packageId,
+          pkg.name,
+          pkg.badge || '',
+          pkg.days,
+          Number(pkg.price || 0),
+          Number(pkg.originalPrice || 0),
+          JSON.stringify(pkg.features || []),
+          Boolean(pkg.active),
+          i,
+        ]
+      );
+    }
+  }
+
+  // Seed default shop settings if not present
+  const defaultSettings = {
+    shopName: 'Locket Gold Store',
+    bankId: config.bank.id,
+    bankAccount: config.bank.account,
+    bankAccountName: config.bank.accountName,
+    supportZalo: '',
+    googleClientId: config.googleClientId,
+    webhookSecret: config.webhookSecret,
+    payosClientId: config.payos.clientId,
+    payosApiKey: config.payos.apiKey,
+    payosChecksumKey: config.payos.checksumKey,
+  };
+
+  await p.query(
+    `INSERT INTO settings (key, value)
+     VALUES ('shop', $1::jsonb)
+     ON CONFLICT (key) DO NOTHING`,
+    [JSON.stringify(defaultSettings)]
+  );
+
+  initialized = true;
+  console.log('[DB] Connected to PostgreSQL and verified schema.');
+  return { mode: 'postgres' };
+}
+
+export async function closeDatabase() {
+  if (pool) {
+    await pool.end();
+    pool = null;
+    initialized = false;
+  }
+}

@@ -40,7 +40,7 @@ export default function AdminDashboard() {
       setPackages(pkgsData.packages || []);
       setSettings(settingsData.settings || {});
     } catch (err) {
-      if (err.message.includes('401') || err.message.includes('mật khẩu')) {
+      if (err.status === 401 || err.message.includes('mật khẩu')) {
         handleLogout();
       }
       setMessage({ type: 'error', text: err.message });

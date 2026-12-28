@@ -25,7 +25,10 @@ export function signPayosData(obj, checksumKey) {
 export function verifyPayosWebhookSignature(webhookBody, checksumKey) {
   if (!webhookBody?.data || !webhookBody?.signature || !checksumKey) return false;
   const expected = signPayosData(webhookBody.data, checksumKey);
-  return expected === webhookBody.signature;
+  const bufA = Buffer.from(String(expected), 'utf8');
+  const bufB = Buffer.from(String(webhookBody.signature), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export async function createPayosPaymentLink({

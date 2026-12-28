@@ -10,7 +10,9 @@ async function request(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -61,7 +63,10 @@ export const api = {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       body: JSON.stringify(payload),
     }),
-  getOrder: (orderCode) => request(`/api/orders/${encodeURIComponent(orderCode)}`),
+  getOrder: (orderCode, token = '') =>
+    request(`/api/orders/${encodeURIComponent(orderCode)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }),
 
   adminLogin: (password) =>
     request('/api/admin/login', {

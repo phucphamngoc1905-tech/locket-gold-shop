@@ -5,4 +5,5 @@ backend/.env
 backend/data/orders.json
 backend/data/settings.json
 backend/data/packages.json
+backend/data/users.json
 .DS_Store

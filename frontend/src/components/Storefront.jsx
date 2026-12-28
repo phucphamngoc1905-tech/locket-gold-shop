@@ -190,6 +190,7 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
   const [order, setOrder] = useState(null);
   const [copiedKey, setCopiedKey] = useState('');
   const [lookupCode, setLookupCode] = useState('');
+  const [lookupError, setLookupError] = useState('');
 
   useEffect(() => {
     api
@@ -205,11 +206,30 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
       .finally(() => setLoadingPkgs(false));
   }, []);
 
+  // Tự động mở đơn hàng khi quay về từ PayOS (?order=LGxxxxxx)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const codeFromUrl = params.get('order');
+    if (!codeFromUrl) return;
+    setLookupCode(codeFromUrl);
+    api
+      .getOrder(codeFromUrl.trim(), authToken)
+      .then((data) => {
+        if (data.order) {
+          setOrder(data.order);
+          setTimeout(() => {
+            document.getElementById('order')?.scrollIntoView({ behavior: 'smooth' });
+          }, 150);
+        }
+      })
+      .catch((err) => setLookupError(err.message));
+  }, []);
+
   useEffect(() => {
     if (!order || order.status !== 'pending_payment') return undefined;
     const timer = setInterval(async () => {
       try {
-        const data = await api.getOrder(order.orderCode);
+        const data = await api.getOrder(order.orderCode, authToken);
         if (data.order) {
           setOrder(data.order);
         }
@@ -218,7 +238,7 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
       }
     }, 4000);
     return () => clearInterval(timer);
-  }, [order?.orderCode, order?.status]);
+  }, [order?.orderCode, order?.status, authToken]);
 
   const selectedPkg = packages.find((p) => p.packageId === selectedId);
   const currentPlayground = PLAYGROUND_TABS[activeTab];
@@ -308,11 +328,13 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
     e.preventDefault();
     if (!lookupCode.trim()) return;
     setError('');
+    setLookupError('');
     try {
-      const data = await api.getOrder(lookupCode.trim());
+      const data = await api.getOrder(lookupCode.trim(), authToken);
       setOrder(data.order);
       document.getElementById('order')?.scrollIntoView({ behavior: 'smooth' });
     } catch (err) {
+      setLookupError(err.message);
       setError(err.message);
     }
   }
@@ -320,7 +342,7 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
   async function refreshOrder() {
     if (!order) return;
     try {
-      const data = await api.getOrder(order.orderCode);
+      const data = await api.getOrder(order.orderCode, authToken);
       setOrder(data.order);
     } catch (err) {
       setError(err.message);
@@ -375,12 +397,18 @@ export default function Storefront({ authToken = '', authUser = null, onRequireA
               className="input"
               placeholder="Tra cứu mã đơn đã đặt (VD: LG1A2B3C)..."
               value={lookupCode}
-              onChange={(e) => setLookupCode(e.target.value)}
+              onChange={(e) => {
+                setLookupCode(e.target.value);
+                if (lookupError) setLookupError('');
+              }}
             />
             <button type="submit" className="btn">
               <Search size={15} /> Tra cứu
             </button>
           </form>
+          {lookupError && (
+            <div style={{ marginTop: 8, fontSize: 13, color: '#fca5a5' }}>{lookupError}</div>
+          )}
         </div>
 
         <div className="iphone-frame">
