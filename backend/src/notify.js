@@ -4,7 +4,7 @@
  */
 export async function sendAdminAlert({ webhookUrl, title, description, color = 0xf5c451, fields = [] }) {
   const url = String(webhookUrl || '').trim();
-  if (!url || !/^https:\/\//i.test(url)) return false;
+  if (!url || !/^https:\/\//i.test(url)) return { ok: false, error: 'URL webhook phải bắt đầu bằng https://.' };
 
   const isDiscord =
     url.includes('discord.com/api/webhooks/') || url.includes('discordapp.com/api/webhooks/');
@@ -42,8 +42,23 @@ export async function sendAdminAlert({ webhookUrl, title, description, color = 0
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000),
     });
-    return res.ok;
-  } catch {
-    return false;
+    const responseText = await res.text().catch(() => '');
+    if (!res.ok) {
+      let remoteMessage = '';
+      try {
+        const responseJson = JSON.parse(responseText);
+        remoteMessage = responseJson.message || responseJson.error || responseJson.detail || '';
+      } catch {
+        remoteMessage = responseText;
+      }
+      return {
+        ok: false,
+        status: res.status,
+        error: String(remoteMessage || res.statusText || 'Webhook từ chối yêu cầu').slice(0, 300),
+      };
+    }
+    return { ok: true, status: res.status };
+  } catch (err) {
+    return { ok: false, error: err?.name === 'TimeoutError' ? 'Webhook quá thời gian phản hồi.' : (err?.message || 'Không kết nối được webhook.') };
   }
 }

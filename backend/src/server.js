@@ -552,7 +552,11 @@ function summarizePayload(body) {
 function notifyAdminAsync(settings, payload) {
   const url = settings?.discordWebhookUrl || config.discordWebhookUrl || '';
   if (!url) return;
-  sendAdminAlert({ webhookUrl: url, ...payload }).catch(() => {});
+  sendAdminAlert({ webhookUrl: url, ...payload }).then((result) => {
+    if (!result?.ok) console.error(`[DISCORD_ALERT] Webhook rejected notification: ${result?.status || 'network'} ${result?.error || ''}`);
+  }).catch((err) => {
+    console.error(`[DISCORD_ALERT] Could not send notification: ${err?.message || 'unknown error'}`);
+  });
 }
 
 let lastUpstreamLowBalanceAlertAt = 0;
@@ -2449,16 +2453,17 @@ app.post(
     if (!webhookUrl) {
       return res.status(400).json({ error: 'Vui lòng nhập Discord/Webhook URL trước.' });
     }
-    const ok = await sendAdminAlert({
+    const result = await sendAdminAlert({
       webhookUrl,
       title: '🔔 Kiểm tra thông báo Locket Gold Store',
       color: 0xf5c451,
       description: 'Kết nối webhook thông báo thành công! Bạn sẽ nhận cảnh báo đơn mới và lỗi kích hoạt tại đây.',
     });
-    if (!ok) {
-      return res.status(502).json({ error: 'Gửi thông báo thử thất bại. Kiểm tra lại URL webhook.' });
+    if (!result.ok) {
+      const status = result.status ? `HTTP ${result.status}: ` : '';
+      return res.status(502).json({ error: `Gửi thông báo thử thất bại. ${status}${result.error || 'Kiểm tra lại URL webhook.'}` });
     }
-    return res.json({ ok: true });
+    return res.json({ ok: true, status: result.status });
   })
 );
 
