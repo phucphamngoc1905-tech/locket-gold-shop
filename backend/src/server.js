@@ -9,6 +9,7 @@ import { closeDatabase, initDatabase, isDatabaseConfigured } from './db.js';
 import { sendAdminAlert } from './notify.js';
 import {
   addWebhookLog,
+  cancelCollaboratorTopup,
   changeCollaboratorCredits,
   completeCollaboratorTopup,
   createCollaborator,
@@ -358,17 +359,17 @@ function publicCollaborator(collaborator) {
   };
 }
 
-function activationLinksFromResult(result) {
+function activationLinksFromResult(result, orderOs = '') {
   if (!result || typeof result !== 'object') return [];
   const links = [];
   const seen = new Set();
   const labels = {
-    ios_url: 'Link cài đặt DNS (iOS)',
-    ios: 'Link cài đặt DNS (iOS)',
-    mobileconfig_url: 'Tải hồ sơ .mobileconfig (iOS)',
+    ios_url: 'Link cài đặt DNS',
+    ios: 'Link cài đặt DNS',
+    mobileconfig_url: 'Tải hồ sơ .mobileconfig',
     direct_mobileconfig_url: 'Tải trực tiếp .mobileconfig',
-    android_url: 'Link tải app Android (.apk)',
-    android: 'Link tải app Android (.apk)',
+    android_url: 'Link tải app (.apk)',
+    android: 'Link tải app',
     download_url: 'Link tải về',
   };
   const visit = (value, key = '', depth = 0) => {
@@ -378,7 +379,14 @@ function activationLinksFromResult(result) {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || seen.has(url.href)) return;
         seen.add(url.href);
-        links.push({ label: labels[key.toLowerCase()] || 'Link hồ sơ kích hoạt', url: url.href });
+        const normalizedKey = key.toLowerCase();
+        const platform = /android|apk/.test(normalizedKey) || /\.apk(?:$|[?#])/i.test(url.href)
+          ? 'Android'
+          : /ios|iphone|apple|mobileconfig|dns/.test(normalizedKey) || /\.mobileconfig(?:$|[?#])/i.test(url.href)
+            ? 'iOS'
+            : (orderOs === 'android' ? 'Android' : orderOs === 'ios' ? 'iOS' : '');
+        const label = labels[normalizedKey] || 'Link hồ sơ';
+        links.push({ label: platform ? `${platform} · ${label}` : label, platform, url: url.href });
       } catch {
         // Ignore non-URL strings from the activation response.
       }
@@ -396,10 +404,11 @@ function activationLinksFromResult(result) {
 
   const src = result?.data && typeof result.data === 'object' ? { ...result, ...result.data } : result;
   if (typeof src.short_code === 'string' && src.short_code && !seen.has(`https://dnss.is-not-a.dev/${src.short_code}`)) {
-    links.push({ label: 'Mở link kích hoạt', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.short_code)}` });
+    const platform = orderOs === 'android' ? 'Android' : 'iOS';
+    links.push({ label: `${platform} · Mở link kích hoạt`, platform, url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.short_code)}` });
   }
   if (typeof src.android_short_code === 'string' && src.android_short_code && !seen.has(`https://dnss.is-not-a.dev/${src.android_short_code}`)) {
-    links.push({ label: 'Link tải app Android', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.android_short_code)}` });
+    links.push({ label: 'Android · Link tải app', platform: 'Android', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.android_short_code)}` });
   }
   return links;
 }
@@ -413,7 +422,7 @@ function publicCustomerOrder(order) {
     creditCost: _creditCost,
     ...safeOrder
   } = order;
-  return { ...safeOrder, activationLinks: activationLinksFromResult(order.activationResult) };
+  return { ...safeOrder, activationLinks: activationLinksFromResult(order.activationResult, order.os) };
 }
 
 async function resolveAdminPrincipal(req) {
@@ -1537,7 +1546,7 @@ app.get(
       os: order.os,
       activationError: order.activationError,
       ordersCount: ordersCountByUsername.get(String(order.username || '').toLowerCase()) || 1,
-      activationLinks: activationLinksFromResult(order.activationResult),
+      activationLinks: activationLinksFromResult(order.activationResult, order.os),
     }));
     return res.json({ customers: customers.sort((a, b) => String(b.activatedAt || '').localeCompare(String(a.activatedAt || ''))) });
   })
@@ -1547,6 +1556,7 @@ app.get(
   '/api/ctv/topups',
   ...requireCollaborator('ctv.topup'),
   asyncHandler(async (req, res) => {
+    await expireStaleOrders();
     const collaborator = await findCollaboratorById(req.adminPrincipal.id);
     return res.json({ creditBalance: Number(collaborator.creditBalance || 0), topups: await getCollaboratorTopups(collaborator.id) });
   })
@@ -1565,9 +1575,8 @@ app.post(
     const amount = credits * unitPrice;
     const orderCode = `CTV${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
     const settings = await getSettings();
-    const expireMinutes = Math.max(5, Math.min(1440, Number(settings.orderExpireMinutes || 60)));
     const now = new Date();
-    const paymentExpiresAt = new Date(now.getTime() + expireMinutes * 60 * 1000).toISOString();
+    const paymentExpiresAt = new Date(now.getTime() + 20 * 60 * 1000).toISOString();
     const qrUrl = buildVietQrUrl({ bankId: settings.bankId, bankAccount: settings.bankAccount, bankAccountName: settings.bankAccountName, amount, orderCode });
     const topup = await createCollaboratorTopup({
       orderCode, collaboratorId: req.adminPrincipal.id, credits, amount,
@@ -1575,6 +1584,21 @@ app.post(
       createdAt: now.toISOString(), updatedAt: now.toISOString(), paymentExpiresAt,
     });
     return res.status(201).json({ topup, unitPrice, qrUrl, expiresAt: paymentExpiresAt });
+  })
+);
+
+app.post(
+  '/api/ctv/topups/:orderCode/cancel',
+  ...requireCollaborator('ctv.topup'),
+  asyncHandler(async (req, res) => {
+    await expireStaleOrders();
+    const topup = await cancelCollaboratorTopup(req.params.orderCode, req.adminPrincipal.id);
+    if (topup) return res.json({ topup, cancelled: true });
+    const existing = await findCollaboratorTopupByCode(req.params.orderCode);
+    if (!existing || existing.collaboratorId !== req.adminPrincipal.id) {
+      return res.status(404).json({ error: 'Không tìm thấy mã nạp của tài khoản CTV này.' });
+    }
+    return res.status(409).json({ error: `Không thể hủy mã nạp ở trạng thái ${existing.status}.`, topup: existing });
   })
 );
 

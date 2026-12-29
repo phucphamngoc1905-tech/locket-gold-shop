@@ -112,6 +112,9 @@ export const api = {
   ctvCreateTopup: (token, credits) => request('/api/ctv/topups', {
     method: 'POST', headers: adminHeaders(token), body: JSON.stringify({ credits }),
   }),
+  ctvCancelTopup: (token, orderCode) => request(`/api/ctv/topups/${encodeURIComponent(orderCode)}/cancel`, {
+    method: 'POST', headers: adminHeaders(token), body: JSON.stringify({}),
+  }),
   ctvGetPricing: (token) => request('/api/ctv/pricing', { headers: adminHeaders(token) }),
   ctvSavePricing: (token, priceOverrides) => request('/api/ctv/pricing', {
     method: 'PUT', headers: adminHeaders(token), body: JSON.stringify({ priceOverrides }),

@@ -278,6 +278,20 @@ export default function CollaboratorPortal() {
     finally { setBusy(false); }
   }
 
+  async function cancelTopup(orderCode) {
+    if (!window.confirm(`Hủy mã nạp ${orderCode}? Sau khi hủy, mã này không thể dùng để nạp lượt.`)) return;
+    setBusy(true);
+    try {
+      await api.ctvCancelTopup(token, orderCode);
+      if (payment?.topup?.orderCode === orderCode) setPayment(null);
+      setMessage({ type: 'success', text: `Đã hủy mã nạp ${orderCode}.` });
+      await loadCurrent(token, principal);
+    } catch (error) {
+      setError(error);
+      await loadCurrent(token, principal);
+    } finally { setBusy(false); }
+  }
+
   async function savePricing(event) {
     event.preventDefault();
     setBusy(true);
@@ -440,18 +454,18 @@ export default function CollaboratorPortal() {
       </Panel>}
 
       {tab === 'topup' && permissionSet.has('ctv.topup') && <div className="layout-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', alignItems: 'start' }}>
-        <Panel title="Nạp lượt qua QR / SePay" subtitle="Đơn giá tính theo tổng lượt trong một lần nạp. Webhook SePay tự cộng lượt sau khi nhận thanh toán.">
+        <Panel title="Nạp lượt qua QR / SePay" subtitle="Mã nạp có hiệu lực 20 phút. Nếu chưa chuyển tiền, bạn có thể chủ động hủy mã; quá hạn hệ thống tự hủy.">
           <div className="table-wrap" style={{ marginBottom: 16 }}><table className="data-table"><thead><tr><th>Số lượt nạp một lần</th><th>Đơn giá mỗi lượt</th></tr></thead><tbody>{TOPUP_PRICE_TIERS.map(([range, price]) => <tr key={range}><td>{range}</td><td>{formatVnd(price)}</td></tr>)}</tbody></table></div>
           <form onSubmit={createTopup}>
             <div className="field"><label>Số lượt</label><input className="input" type="number" min="1" max="10000" required value={topupCredits} onChange={(event) => setTopupCredits(event.target.value)} /></div>
             <div style={{ display: 'grid', gap: 7, padding: 13, borderRadius: 10, background: 'var(--bg-soft)', marginBottom: 14, fontSize: 13 }}><span>Đơn giá theo bậc: <strong>{formatVnd(topupUnitPrice(Number(topupCredits)))} / lượt</strong></span><span>Tổng thanh toán: <strong style={{ color: 'var(--gold-strong)', fontSize: 17 }}>{formatVnd(Number(topupCredits) * topupUnitPrice(Number(topupCredits)))}</strong></span></div>
             <button className="btn btn-gold" type="submit" disabled={busy} style={{ width: '100%' }}>Tạo mã nạp</button>
           </form>
-          {payment && <div style={{ marginTop: 16, padding: 14, border: '1px solid var(--border)', borderRadius: 12, textAlign: 'center' }}><strong>Mã chuyển khoản: <span className="mono">{payment.topup.orderCode}</span></strong>{payment.qrUrl && <img src={payment.qrUrl} alt="QR thanh toán" style={{ display: 'block', width: 230, maxWidth: '100%', margin: '12px auto', borderRadius: 10 }} />}<p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 0 }}>Quét QR hoặc chuyển đúng số tiền, giữ nguyên nội dung để SePay đối soát và tự cộng lượt.</p></div>}
+          {payment && <div style={{ marginTop: 16, padding: 14, border: '1px solid var(--border)', borderRadius: 12, textAlign: 'center' }}><strong>Mã chuyển khoản: <span className="mono">{payment.topup.orderCode}</span></strong>{payment.qrUrl && <img src={payment.qrUrl} alt="QR thanh toán" style={{ display: 'block', width: 230, maxWidth: '100%', margin: '12px auto', borderRadius: 10 }} />}<p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 8 }}>Quét QR hoặc chuyển đúng số tiền, giữ nguyên nội dung để SePay đối soát và tự cộng lượt. Hạn thanh toán: {new Date(payment.expiresAt).toLocaleString('vi-VN')}.</p><button className="btn" disabled={busy} onClick={() => cancelTopup(payment.topup.orderCode)}>Hủy mã nạp</button></div>}
         </Panel>
         <Panel title="Lịch sử nạp" subtitle={`Số dư hiện tại: ${creditBalance} lượt`}>
           <div className="field"><label>Tìm mã / trạng thái</label><input className="input" value={topupQuery} onChange={(event) => setTopupQuery(event.target.value)} placeholder="CTVxxxxxx" /></div>
-          <div style={{ display: 'grid', gap: 9 }}>{filteredTopups.map((item) => <div key={item.orderCode} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 10, display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}><div><strong className="mono">{item.orderCode}</strong><div style={{ color: 'var(--muted)', fontSize: 12 }}>{new Date(item.createdAt).toLocaleString('vi-VN')} · {item.credits} lượt</div></div><div style={{ textAlign: 'right' }}><strong>{formatVnd(item.amount)}</strong><div><span className={`status-badge status-${item.status}`}>{item.status}</span></div></div></div>)}</div>
+          <div style={{ display: 'grid', gap: 9 }}>{filteredTopups.map((item) => <div key={item.orderCode} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}><div><strong className="mono">{item.orderCode}</strong><div style={{ color: 'var(--muted)', fontSize: 12 }}>{new Date(item.createdAt).toLocaleString('vi-VN')} · {item.credits} lượt</div>{item.status === 'pending_payment' && item.paymentExpiresAt && <div style={{ color: 'var(--muted)', fontSize: 12 }}>Hết hạn: {new Date(item.paymentExpiresAt).toLocaleString('vi-VN')}</div>}</div><div style={{ textAlign: 'right' }}><strong>{formatVnd(item.amount)}</strong><div><span className={`status-badge status-${item.status}`}>{item.status === 'pending_payment' ? 'Chờ thanh toán' : item.status === 'paid' ? 'Đã nạp' : item.status === 'expired' ? 'Hết hạn' : item.status === 'cancelled' ? 'Đã hủy' : item.status}</span></div>{item.status === 'pending_payment' && <button className="btn" style={{ marginTop: 7 }} disabled={busy} onClick={() => cancelTopup(item.orderCode)}>Hủy mã nạp</button>}</div></div>)}</div>
           {!filteredTopups.length && <Empty>Chưa có lần nạp nào.</Empty>}
         </Panel>
       </div>}

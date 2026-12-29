@@ -210,7 +210,14 @@ export async function expireStaleOrders() {
          AND payment_expires_at IS NOT NULL
          AND payment_expires_at <= NOW()`
     );
-    return rowCount || 0;
+    const topups = await getPool().query(
+      `UPDATE collaborator_topups
+       SET status = 'expired', updated_at = NOW()
+       WHERE status = 'pending_payment'
+         AND payment_expires_at IS NOT NULL
+         AND payment_expires_at <= NOW()`
+    );
+    return (rowCount || 0) + (topups.rowCount || 0);
   }
 
   const orders = readJson(ORDERS_FILE, []);
@@ -229,7 +236,17 @@ export async function expireStaleOrders() {
     }
   }
   if (changed > 0) writeJson(ORDERS_FILE, orders);
-  return changed;
+  const topups = readJson(COLLABORATOR_TOPUPS_FILE, []);
+  let expiredTopups = 0;
+  for (const topup of topups) {
+    if (topup.status === 'pending_payment' && topup.paymentExpiresAt && new Date(topup.paymentExpiresAt).getTime() <= nowMs) {
+      topup.status = 'expired';
+      topup.updatedAt = nowIso;
+      expiredTopups += 1;
+    }
+  }
+  if (expiredTopups > 0) writeJson(COLLABORATOR_TOPUPS_FILE, topups);
+  return changed + expiredTopups;
 }
 
 export async function getOrders() {
@@ -340,6 +357,26 @@ export async function updateCollaboratorTopup(orderCode, patch) {
   const idx = topups.findIndex((item) => item.orderCode === normalized);
   if (idx < 0) return null;
   topups[idx] = { ...topups[idx], ...patch, updatedAt: new Date().toISOString() };
+  writeJson(COLLABORATOR_TOPUPS_FILE, topups);
+  return topups[idx];
+}
+
+export async function cancelCollaboratorTopup(orderCode, collaboratorId) {
+  const normalized = String(orderCode || '').trim().toUpperCase();
+  if (!normalized || !collaboratorId) return null;
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      `UPDATE collaborator_topups SET status = 'cancelled', updated_at = NOW()
+       WHERE order_code = $1 AND collaborator_id = $2 AND status = 'pending_payment'
+       RETURNING *`,
+      [normalized, collaboratorId]
+    );
+    return mapCollaboratorTopupRow(rows[0]);
+  }
+  const topups = readJson(COLLABORATOR_TOPUPS_FILE, []);
+  const idx = topups.findIndex((item) => item.orderCode === normalized && item.collaboratorId === collaboratorId && item.status === 'pending_payment');
+  if (idx < 0) return null;
+  topups[idx] = { ...topups[idx], status: 'cancelled', updatedAt: new Date().toISOString() };
   writeJson(COLLABORATOR_TOPUPS_FILE, topups);
   return topups[idx];
 }
