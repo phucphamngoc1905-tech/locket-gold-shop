@@ -143,6 +143,11 @@ export const api = {
       headers: adminHeaders(token),
       body: JSON.stringify(payload),
     }),
+  adminDeleteCollaborator: (token, collaboratorId) =>
+    request(`/api/admin/collaborators/${encodeURIComponent(collaboratorId)}`, {
+      method: 'DELETE',
+      headers: adminHeaders(token),
+    }),
   adminGetOrders: (token, filters = {}) => {
     const query = typeof filters === 'string' ? { status: filters } : filters;
     return request(`/api/admin/orders${buildQuery(query)}`, {

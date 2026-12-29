@@ -73,12 +73,14 @@ CREATE TABLE IF NOT EXISTS admin_collaborators (
   auth_version INTEGER NOT NULL DEFAULT 1,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  last_login_at TIMESTAMPTZ
+  last_login_at TIMESTAMPTZ,
+  deleted_at TIMESTAMPTZ
 );
 ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS access_code_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS credit_balance INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS price_overrides JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS customization JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_admin_collaborators_active ON admin_collaborators(active);
 
 CREATE TABLE IF NOT EXISTS packages (

@@ -145,6 +145,7 @@ function mapCollaboratorRow(row) {
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
     lastLoginAt: toIso(row.last_login_at),
+    deletedAt: toIso(row.deleted_at),
   };
 }
 
@@ -890,23 +891,52 @@ export async function createUser(user) {
 export async function getCollaborators() {
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query(
-      'SELECT * FROM admin_collaborators ORDER BY created_at DESC'
+      'SELECT * FROM admin_collaborators WHERE deleted_at IS NULL ORDER BY created_at DESC'
     );
     return rows.map(mapCollaboratorRow);
   }
-  return readJson(COLLABORATORS_FILE, []);
+  return readJson(COLLABORATORS_FILE, []).filter((item) => !item.deletedAt);
 }
 
 export async function findCollaboratorById(id) {
   if (!id) return null;
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query(
-      'SELECT * FROM admin_collaborators WHERE id = $1 LIMIT 1',
+      'SELECT * FROM admin_collaborators WHERE id = $1 AND deleted_at IS NULL LIMIT 1',
       [id]
     );
     return mapCollaboratorRow(rows[0]);
   }
-  return readJson(COLLABORATORS_FILE, []).find((item) => item.id === id) || null;
+  return readJson(COLLABORATORS_FILE, []).find((item) => item.id === id && !item.deletedAt) || null;
+}
+
+export async function deleteCollaborator(id) {
+  const normalizedId = String(id || '').trim();
+  if (!normalizedId) return false;
+  if (isDatabaseConfigured()) {
+    const { rowCount } = await getPool().query(
+      `UPDATE admin_collaborators
+       SET deleted_at = NOW(), active = FALSE, permissions = '[]'::jsonb,
+           access_code_hash = '', auth_version = auth_version + 1, updated_at = NOW()
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [normalizedId]
+    );
+    return rowCount > 0;
+  }
+  const collaborators = readJson(COLLABORATORS_FILE, []);
+  const index = collaborators.findIndex((item) => item.id === normalizedId && !item.deletedAt);
+  if (index < 0) return false;
+  collaborators[index] = {
+    ...collaborators[index],
+    active: false,
+    permissions: [],
+    accessCodeHash: '',
+    authVersion: Number(collaborators[index].authVersion || 1) + 1,
+    deletedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  writeJson(COLLABORATORS_FILE, collaborators);
+  return true;
 }
 
 export async function createCollaborator(collaborator) {

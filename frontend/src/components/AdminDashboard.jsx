@@ -325,6 +325,24 @@ export default function AdminDashboard({ mode = 'admin' }) {
     }
   }
 
+  async function removeCollaborator(collaborator) {
+    const confirmed = window.confirm(
+      `Xóa tài khoản CTV “${collaborator.displayName}”? Người này sẽ bị đăng xuất và không thể đăng nhập lại. Đơn hàng và lịch sử giao dịch vẫn được giữ để đối soát.`
+    );
+    if (!confirmed) return;
+    setBusyCode(collaborator.id);
+    setMessage({ type: '', text: '' });
+    try {
+      await api.adminDeleteCollaborator(token, collaborator.id);
+      setMessage({ type: 'success', text: `Đã xóa quyền truy cập của CTV ${collaborator.displayName}.` });
+      await loadAll();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setBusyCode('');
+    }
+  }
+
   async function copyIssuedAccessCode() {
     if (!issuedAccessCode?.accessCode) return;
     try {
@@ -1240,6 +1258,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
                         </div>
                         <button type="button" className="btn btn-gold" disabled={busyCode === collaborator.id} onClick={() => saveCollaborator(collaborator.id)}><Save size={14} /> {busyCode === collaborator.id ? 'Đang lưu...' : 'Lưu quyền & tài khoản'}</button>
                         <button type="button" className="btn" style={{ marginLeft: 8 }} disabled={busyCode === collaborator.id} onClick={() => rotateCollaboratorCode(collaborator)}><RefreshCw size={14} /> Tạo mã truy cập mới</button>
+                        <button type="button" className="btn" style={{ marginLeft: 8, color: '#fca5a5', borderColor: 'rgba(239, 68, 68, 0.35)' }} disabled={busyCode === collaborator.id} onClick={() => removeCollaborator(collaborator)}><Trash2 size={14} /> Xóa CTV</button>
                       </div>
                     </details>
                   );

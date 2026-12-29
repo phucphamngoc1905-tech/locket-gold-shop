@@ -15,6 +15,7 @@ import {
   createCollaboratorTopup,
   createOrder,
   createUser,
+  deleteCollaborator,
   decrementCouponUsage,
   deleteCoupon,
   expireStaleOrders,
@@ -1765,6 +1766,22 @@ app.patch(
 
     const collaborator = await updateCollaborator(existing.id, patch);
     return res.json({ collaborator: publicCollaborator(collaborator) });
+  })
+);
+
+app.delete(
+  '/api/admin/collaborators/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const existing = await findCollaboratorById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy tài khoản cộng tác viên.' });
+    }
+    const deleted = await deleteCollaborator(existing.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Tài khoản cộng tác viên đã bị xóa hoặc không tồn tại.' });
+    }
+    return res.json({ success: true, message: 'Đã xóa quyền truy cập CTV; lịch sử đơn hàng và giao dịch được giữ lại.' });
   })
 );
 
