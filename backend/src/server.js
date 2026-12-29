@@ -362,6 +362,7 @@ function publicCollaborator(collaborator) {
 
 function activationLinksFromResult(result, orderOs = '') {
   if (!result || typeof result !== 'object') return [];
+  const src = result?.data && typeof result.data === 'object' ? { ...result, ...result.data } : result;
   const links = [];
   const seen = new Set();
   const visit = (value, key = '', depth = 0, parentKeys = []) => {
@@ -370,12 +371,13 @@ function activationLinksFromResult(result, orderOs = '') {
       try {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || seen.has(url.href)) return;
-        seen.add(url.href);
         const keyPath = [...parentKeys, key].join('_').toLowerCase();
+        if (orderOs === 'android' && key.toLowerCase() === 'short_code' && src.android_short_code) return;
         const android = /android|apk/.test(keyPath) || /\.apk(?:$|[?#])/i.test(url.href);
-        const ios = /ios|iphone|apple|mobileconfig|dns|short_code/.test(keyPath) || /\.mobileconfig(?:$|[?#])/i.test(url.href);
+        const ios = /ios|iphone|apple|mobileconfig|dns/.test(keyPath) || /\.mobileconfig(?:$|[?#])/i.test(url.href);
         const platform = android ? 'Android' : ios ? 'iOS' : orderOs === 'android' ? 'Android' : 'iOS';
         const isMobileconfig = platform === 'iOS';
+        seen.add(url.href);
         const label = isMobileconfig
           ? (keyPath.includes('direct') ? 'Tải mobileconfig trực tiếp' : 'Link mobileconfig iOS')
           : 'Link tải APK Android';
@@ -395,9 +397,10 @@ function activationLinksFromResult(result, orderOs = '') {
   };
   visit(result);
 
-  const src = result?.data && typeof result.data === 'object' ? { ...result, ...result.data } : result;
-  if (typeof src.short_code === 'string' && src.short_code && !seen.has(`https://dnss.is-not-a.dev/${src.short_code}`)) {
-    links.push({ label: 'iOS · Link mobileconfig', platform: 'iOS', fileType: 'mobileconfig', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.short_code)}` });
+  if (typeof src.short_code === 'string' && src.short_code && !(orderOs === 'android' && src.android_short_code) && !seen.has(`https://dnss.is-not-a.dev/${src.short_code}`)) {
+    const platform = orderOs === 'android' ? 'Android' : 'iOS';
+    const fileType = platform === 'Android' ? 'apk' : 'mobileconfig';
+    links.push({ label: platform === 'Android' ? 'Android · Link tải APK' : 'iOS · Link mobileconfig', platform, fileType, url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.short_code)}` });
   }
   if (typeof src.android_short_code === 'string' && src.android_short_code && !seen.has(`https://dnss.is-not-a.dev/${src.android_short_code}`)) {
     links.push({ label: 'Android · Link tải APK', platform: 'Android', fileType: 'apk', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.android_short_code)}` });
