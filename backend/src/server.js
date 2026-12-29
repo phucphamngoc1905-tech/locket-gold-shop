@@ -363,52 +363,43 @@ function activationLinksFromResult(result, orderOs = '') {
   if (!result || typeof result !== 'object') return [];
   const links = [];
   const seen = new Set();
-  const labels = {
-    ios_url: 'Link cài đặt DNS',
-    ios: 'Link cài đặt DNS',
-    mobileconfig_url: 'Tải hồ sơ .mobileconfig',
-    direct_mobileconfig_url: 'Tải trực tiếp .mobileconfig',
-    android_url: 'Link tải app (.apk)',
-    android: 'Link tải app',
-    download_url: 'Link tải về',
-  };
-  const visit = (value, key = '', depth = 0) => {
+  const visit = (value, key = '', depth = 0, parentKeys = []) => {
     if (depth > 6 || value == null) return;
     if (typeof value === 'string') {
       try {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || seen.has(url.href)) return;
         seen.add(url.href);
-        const normalizedKey = key.toLowerCase();
-        const platform = /android|apk/.test(normalizedKey) || /\.apk(?:$|[?#])/i.test(url.href)
-          ? 'Android'
-          : /ios|iphone|apple|mobileconfig|dns/.test(normalizedKey) || /\.mobileconfig(?:$|[?#])/i.test(url.href)
-            ? 'iOS'
-            : (orderOs === 'android' ? 'Android' : orderOs === 'ios' ? 'iOS' : '');
-        const label = labels[normalizedKey] || 'Link hồ sơ';
-        links.push({ label: platform ? `${platform} · ${label}` : label, platform, url: url.href });
+        const keyPath = [...parentKeys, key].join('_').toLowerCase();
+        const android = /android|apk/.test(keyPath) || /\.apk(?:$|[?#])/i.test(url.href);
+        const ios = /ios|iphone|apple|mobileconfig|dns|short_code/.test(keyPath) || /\.mobileconfig(?:$|[?#])/i.test(url.href);
+        const platform = android ? 'Android' : ios ? 'iOS' : orderOs === 'android' ? 'Android' : 'iOS';
+        const isMobileconfig = platform === 'iOS';
+        const label = isMobileconfig
+          ? (keyPath.includes('direct') ? 'Tải mobileconfig trực tiếp' : 'Link mobileconfig iOS')
+          : 'Link tải APK Android';
+        links.push({ label, platform, fileType: isMobileconfig ? 'mobileconfig' : 'apk', url: url.href });
       } catch {
         // Ignore non-URL strings from the activation response.
       }
       return;
     }
     if (Array.isArray(value)) {
-      value.forEach((item) => visit(item, key, depth + 1));
+      value.forEach((item) => visit(item, key, depth + 1, parentKeys));
       return;
     }
     if (typeof value === 'object') {
-      Object.entries(value).forEach(([childKey, child]) => visit(child, childKey, depth + 1));
+      Object.entries(value).forEach(([childKey, child]) => visit(child, childKey, depth + 1, [...parentKeys, key].filter(Boolean)));
     }
   };
   visit(result);
 
   const src = result?.data && typeof result.data === 'object' ? { ...result, ...result.data } : result;
   if (typeof src.short_code === 'string' && src.short_code && !seen.has(`https://dnss.is-not-a.dev/${src.short_code}`)) {
-    const platform = orderOs === 'android' ? 'Android' : 'iOS';
-    links.push({ label: `${platform} · Mở link kích hoạt`, platform, url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.short_code)}` });
+    links.push({ label: 'iOS · Link mobileconfig', platform: 'iOS', fileType: 'mobileconfig', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.short_code)}` });
   }
   if (typeof src.android_short_code === 'string' && src.android_short_code && !seen.has(`https://dnss.is-not-a.dev/${src.android_short_code}`)) {
-    links.push({ label: 'Android · Link tải app', platform: 'Android', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.android_short_code)}` });
+    links.push({ label: 'Android · Link tải APK', platform: 'Android', fileType: 'apk', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.android_short_code)}` });
   }
   return links;
 }
