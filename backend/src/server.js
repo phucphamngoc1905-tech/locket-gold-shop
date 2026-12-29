@@ -410,6 +410,14 @@ function activationLinksFromResult(result, orderOs = '') {
   if (typeof src.android_short_code === 'string' && src.android_short_code && !seen.has(`https://dnss.is-not-a.dev/${src.android_short_code}`)) {
     links.push({ label: 'Android · Link tải APK', platform: 'Android', fileType: 'apk', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.android_short_code)}` });
   }
+  if (isAndroidOrder && links.length === 0) {
+    links.push({
+      label: 'Android · Link tải APK',
+      platform: 'Android',
+      fileType: 'apk',
+      url: new URL('/download/locket.apk', config.ctvBaseUrl).toString(),
+    });
+  }
   return links;
 }
 

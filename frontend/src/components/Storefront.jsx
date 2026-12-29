@@ -121,10 +121,18 @@ const FAQ_ITEMS = [
 ];
 
 function extractLinks(order) {
+  const isAndroidOrder = String(order?.os || '').toLowerCase() === 'android';
+  const requestedPlatform = isAndroidOrder ? 'Android' : 'iOS';
+  const serverLinks = Array.isArray(order?.activationLinks)
+    ? order.activationLinks
+      .filter((link) => link?.platform === requestedPlatform && typeof link.url === 'string')
+      .map(({ label, url }) => ({ label, url }))
+    : [];
+  if (serverLinks.length) return serverLinks;
+
   const result = order?.activationResult;
   if (!result || typeof result !== 'object') return [];
   const src = result?.data && typeof result.data === 'object' ? { ...result, ...result.data } : result;
-  const isAndroidOrder = String(order?.os || '').toLowerCase() === 'android';
 
   const candidates = isAndroidOrder
     ? [
