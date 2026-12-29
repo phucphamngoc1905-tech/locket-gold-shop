@@ -1374,7 +1374,9 @@ app.get(
       retailPrice: Number(collaborator.priceOverrides?.[pkg.packageId] ?? pkg.price),
       creditCost: ctvCreditCost(pkg),
     }));
-    const recentActivations = (await getOrdersByCollaboratorId(collaborator.id)).slice(0, 10);
+    const recentActivations = (await getOrdersByCollaboratorId(collaborator.id))
+      .slice(0, 10)
+      .map(publicCustomerOrder);
     return res.json({ packages, creditBalance: Number(collaborator.creditBalance || 0), recentActivations });
   })
 );
@@ -1440,7 +1442,7 @@ app.post(
       await createOrder(order);
       try {
         const activated = await processOrderActivation(order, { paid: true, source: `ctv:${collaborator.id}` });
-        return res.status(201).json({ order: activated, creditCost, creditBalance: Number(collaborator.creditBalance || 0) - creditCost });
+        return res.status(201).json({ order: publicCustomerOrder(activated), creditCost, creditBalance: Number(collaborator.creditBalance || 0) - creditCost });
       } catch (error) {
         if (debited) {
           await changeCollaboratorCredits({
@@ -1478,7 +1480,7 @@ app.post(
   asyncHandler(async (req, res) => {
     const order = await findOrderByCode(req.params.orderCode);
     if (!order || order.collaboratorId !== req.adminPrincipal.id) return res.status(404).json({ error: 'Không tìm thấy đơn kích hoạt của bạn.' });
-    if (order.status === 'activated') return res.json({ order, alreadyActivated: true });
+    if (order.status === 'activated') return res.json({ order: publicCustomerOrder(order), alreadyActivated: true });
     if (!['failed', 'paid_pending_activation'].includes(order.status)) return res.status(409).json({ error: 'Đơn chưa ở trạng thái có thể thử lại.' });
     if (ctvRetryLocks.has(order.orderCode)) return res.status(409).json({ error: 'Đơn đang được xử lý, vui lòng đợi.' });
     ctvRetryLocks.add(order.orderCode);
@@ -1496,7 +1498,7 @@ app.post(
         debited = true;
       }
       const activated = await processOrderActivation(order, { paid: true, source: `ctv-retry:${req.adminPrincipal.id}` });
-      return res.json({ order: activated, creditCost });
+      return res.json({ order: publicCustomerOrder(activated), creditCost });
     } catch (error) {
       if (debited) {
         await changeCollaboratorCredits({
