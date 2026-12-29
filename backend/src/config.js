@@ -9,6 +9,9 @@ export const config = {
   frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173',
   ctvBaseUrl: (process.env.CTV_BASE_URL || 'https://triutheis.id.vn').replace(/\/$/, ''),
   ctvApiKey: process.env.CTV_API_KEY || '',
+  upstreamLowBalanceThreshold: Number.isFinite(Number(process.env.CTV_LOW_BALANCE_THRESHOLD || 10))
+    ? Math.max(0, Number(process.env.CTV_LOW_BALANCE_THRESHOLD || 10))
+    : 10,
   adminPassword: process.env.ADMIN_PASSWORD || 'admin123',
   bank: {
     id: process.env.BANK_ID || 'MB',
@@ -16,19 +19,9 @@ export const config = {
     accountName: process.env.BANK_ACCOUNT_NAME || '',
   },
   webhookSecret: process.env.WEBHOOK_SECRET || '',
-  payos: {
-    clientId: process.env.PAYOS_CLIENT_ID || '',
-    apiKey: process.env.PAYOS_API_KEY || '',
-    checksumKey: process.env.PAYOS_CHECKSUM_KEY || '',
-  },
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',
   firebaseApiKey:
     process.env.FIREBASE_API_KEY || 'AIzaSyDPy8KNhV9JvgaTXu_A-rf4VYSHHdqFHN0',
-  esms: {
-    apiKey: process.env.ESMS_API_KEY || '',
-    secretKey: process.env.ESMS_SECRET_KEY || '',
-    brandname: process.env.ESMS_BRANDNAME || 'Baotrixemay',
-  },
   discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || '',
 };
 

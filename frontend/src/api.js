@@ -34,7 +34,6 @@ function buildQuery(params = {}) {
 
 export const api = {
   getShopInfo: () => request('/api/shop-info'),
-  getAuthConfig: () => request('/api/auth/config'),
   getPackages: () => request('/api/packages'),
   getOrderEligibility: (username, token = '') =>
     request(`/api/orders/eligibility?username=${encodeURIComponent(username)}`, {
@@ -62,20 +61,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ idToken }),
     }),
-  firebaseLogin: (idToken, name = '') =>
+  firebaseLogin: (idToken) =>
     request('/api/auth/firebase', {
       method: 'POST',
-      body: JSON.stringify({ idToken, name }),
-    }),
-  sendPhoneOtp: (phone) =>
-    request('/api/auth/phone/send-otp', {
-      method: 'POST',
-      body: JSON.stringify({ phone }),
-    }),
-  verifyPhoneOtp: (payload) =>
-    request('/api/auth/phone/verify-otp', {
-      method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ idToken }),
     }),
   getMe: (token) =>
     request('/api/auth/me', {
@@ -96,6 +85,63 @@ export const api = {
     request('/api/admin/login', {
       method: 'POST',
       body: JSON.stringify({ password }),
+    }),
+  collaboratorLogin: (accessCode) =>
+    request('/api/ctv/login', {
+      method: 'POST',
+      body: JSON.stringify({ accessCode }),
+    }),
+  adminGetMe: (token) =>
+    request('/api/admin/me', {
+      headers: adminHeaders(token),
+    }),
+  collaboratorGetMe: (token) =>
+    request('/api/ctv/me', {
+      headers: adminHeaders(token),
+    }),
+  ctvGetDashboard: (token) => request('/api/ctv/dashboard', { headers: adminHeaders(token) }),
+  ctvGetPackages: (token) => request('/api/ctv/packages', { headers: adminHeaders(token) }),
+  ctvActivate: (token, payload) => request('/api/ctv/activations', {
+    method: 'POST', headers: adminHeaders(token), body: JSON.stringify(payload),
+  }),
+  ctvRetryActivation: (token, orderCode) => request(`/api/ctv/activations/${encodeURIComponent(orderCode)}/retry`, {
+    method: 'POST', headers: adminHeaders(token), body: JSON.stringify({}),
+  }),
+  ctvGetCustomers: (token) => request('/api/ctv/customers', { headers: adminHeaders(token) }),
+  ctvGetTopups: (token) => request('/api/ctv/topups', { headers: adminHeaders(token) }),
+  ctvCreateTopup: (token, credits) => request('/api/ctv/topups', {
+    method: 'POST', headers: adminHeaders(token), body: JSON.stringify({ credits }),
+  }),
+  ctvGetPricing: (token) => request('/api/ctv/pricing', { headers: adminHeaders(token) }),
+  ctvSavePricing: (token, priceOverrides) => request('/api/ctv/pricing', {
+    method: 'PUT', headers: adminHeaders(token), body: JSON.stringify({ priceOverrides }),
+  }),
+  ctvGetLeaderboard: (token, period = '30d') => request(`/api/ctv/leaderboard?period=${encodeURIComponent(period)}`, { headers: adminHeaders(token) }),
+  ctvGetCustomization: (token) => request('/api/ctv/customization', { headers: adminHeaders(token) }),
+  ctvSaveCustomization: (token, customization) => request('/api/ctv/customization', {
+    method: 'PUT', headers: adminHeaders(token), body: JSON.stringify({ customization }),
+  }),
+  ctvGetAccount: (token) => request('/api/ctv/account', { headers: adminHeaders(token) }),
+  adminGetCollaborators: (token) =>
+    request('/api/admin/collaborators', {
+      headers: adminHeaders(token),
+    }),
+  adminCreateCollaborator: (token, payload) =>
+    request('/api/admin/collaborators', {
+      method: 'POST',
+      headers: adminHeaders(token),
+      body: JSON.stringify(payload),
+    }),
+  adminRotateCollaboratorCode: (token, collaboratorId) =>
+    request(`/api/admin/collaborators/${encodeURIComponent(collaboratorId)}/access-code`, {
+      method: 'POST',
+      headers: adminHeaders(token),
+    }),
+  adminUpdateCollaborator: (token, collaboratorId, payload) =>
+    request(`/api/admin/collaborators/${encodeURIComponent(collaboratorId)}`, {
+      method: 'PATCH',
+      headers: adminHeaders(token),
+      body: JSON.stringify(payload),
     }),
   adminGetOrders: (token, filters = {}) => {
     const query = typeof filters === 'string' ? { status: filters } : filters;

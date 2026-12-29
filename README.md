@@ -1,10 +1,10 @@
 # Locket Gold Store (Frontend + Backend riêng)
 
-Website bán Locket Gold tích hợp **VietQR / PayOS / SePay** và kết nối trực tiếp tới Reseller API v1 của `https://triutheis.id.vn`, hỗ trợ lưu trữ **Supabase PostgreSQL**.
+Website bán Locket Gold tích hợp thanh toán **VietQR qua SePay**, kết nối trực tiếp tới Reseller API v1 của `https://triutheis.id.vn` và hỗ trợ lưu trữ **Supabase PostgreSQL**.
 
 ## Cấu trúc thư mục
 
-- `backend/`: Node.js + Express API riêng (lưu `CTV_API_KEY` bảo mật trên server, quản lý đơn hàng, tạo mã VietQR/PayOS, duyệt đơn & gọi `POST /api/v1/dns/export`).
+- `backend/`: Node.js + Express API riêng (lưu `CTV_API_KEY` bảo mật trên server, quản lý đơn hàng, tạo mã VietQR, duyệt đơn & gọi `POST /api/v1/dns/export`).
 - `backend/sql/supabase_schema.sql`: Schema PostgreSQL sẵn sàng chạy trên Supabase SQL Editor (có bật RLS khóa public Data API).
 - `frontend/`: React + Vite (trang bán hàng `/` với chọn gói, nhập username/link Locket, hiện mã VietQR & trang quản trị `/admin`).
 
@@ -30,9 +30,10 @@ Cấu hình trong `backend/.env` (tham khảo `backend/.env.example`):
 - `DATABASE_URL`: Chuỗi kết nối Supabase PostgreSQL (khuyến nghị)
 - `TOKEN_SECRET`: Secret ký phiên đăng nhập khách (tùy chọn)
 - `CTV_API_KEY`: API Key CTV của bạn
+- `CTV_LOW_BALANCE_THRESHOLD`: Ngưỡng lượt upstream còn lại để cảnh báo Discord (mặc định 10)
 - `ADMIN_PASSWORD`: Mật khẩu đăng nhập `/admin` (hãy đổi khỏi mặc định)
 - `BANK_ID`, `BANK_ACCOUNT`, `BANK_ACCOUNT_NAME`: Tài khoản nhận tiền VietQR
-- `WEBHOOK_SECRET`, `PAYOS_*`: Tự động kích hoạt khi tiền về
+- `WEBHOOK_SECRET`: API key webhook SePay để xác thực thông báo thanh toán
 
 ### 2. Chạy Frontend (cổng 5173)
 
@@ -45,8 +46,12 @@ npm run dev
 Mở trình duyệt:
 - Trang bán hàng: `http://localhost:5173`
 - Trang quản trị: `http://localhost:5173/admin`
+- Cổng CTV tách riêng: `http://localhost:5173/ctv` (đăng nhập bằng mã do admin cấp)
+
+Khách đăng nhập bằng Google hoặc Email/SĐT cùng mật khẩu. Cổng đăng nhập OTP qua số điện thoại đã được gỡ.
 
 ## Webhook tự động duyệt đơn
 
-- **SePay / Casso / SMS**: Trỏ về `POST /api/webhook/bank` (kèm header `Authorization: Apikey <WEBHOOK_SECRET>` hoặc `x-webhook-secret`).
-- **PayOS**: Trỏ về `POST /api/webhook/payos` (tự động xác thực chữ ký HMAC-SHA256 bằng `PAYOS_CHECKSUM_KEY`).
+- **SePay**: Trỏ webhook về `POST /api/webhook/bank`, kèm header `Authorization: Apikey <WEBHOOK_SECRET>` hoặc `x-webhook-secret`. Webhook tự đối soát đơn shop và nạp lượt CTV theo mã chuyển khoản.
+
+Cảnh báo Discord số dư upstream dùng webhook đã cấu hình trong `/admin` hoặc `DISCORD_WEBHOOK_URL`. Khi phản hồi nâng cấp trả số lượt còn lại không vượt `CTV_LOW_BALANCE_THRESHOLD`, shop gửi cảnh báo; cảnh báo được giới hạn một lần mỗi 6 giờ cho đến khi số dư tăng lại trên ngưỡng.

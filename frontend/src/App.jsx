@@ -1,14 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
-import { Heart, LogOut, Phone, Store, User, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Heart, LogOut, Store, User, X } from 'lucide-react';
 import Storefront from './components/Storefront';
 import AdminDashboard from './components/AdminDashboard';
+import CollaboratorPortal from './components/CollaboratorPortal';
 import { api, formatVnd, getWarrantyInfo } from './api';
-import { sendFirebasePhoneOtp, signInWithGooglePopup } from './firebase';
+import { signInWithGooglePopup } from './firebase';
+
+function pageFromPath(pathname) {
+  if (pathname.startsWith('/admin')) return 'admin';
+  if (pathname.startsWith('/ctv')) return 'ctv';
+  return 'shop';
+}
 
 export default function App() {
-  const [page, setPage] = useState(() =>
-    window.location.pathname.startsWith('/admin') ? 'admin' : 'shop'
-  );
+  const [page, setPage] = useState(() => pageFromPath(window.location.pathname));
   const [shopInfo, setShopInfo] = useState({
     shopName: 'Locket Gold Store',
     supportZalo: '',
@@ -21,24 +26,18 @@ export default function App() {
   const [orderToOpen, setOrderToOpen] = useState('');
   const [renewPreset, setRenewPreset] = useState(null);
 
-  const [authModal, setAuthModal] = useState(''); // 'login' | 'register' | 'phone' | 'orders' | ''
+  const [authModal, setAuthModal] = useState(''); // 'login' | 'register' | 'orders' | ''
   const [nameInput, setNameInput] = useState('');
   const [idInput, setIdInput] = useState('');
   const [pwInput, setPwInput] = useState('');
-  const [phoneInput, setPhoneInput] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [authSuccess, setAuthSuccess] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
-
-  const confirmationRef = useRef(null);
 
   useEffect(() => {
     api.getShopInfo().then(setShopInfo).catch(() => {});
 
     const onPop = () => {
-      setPage(window.location.pathname.startsWith('/admin') ? 'admin' : 'shop');
+      setPage(pageFromPath(window.location.pathname));
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -64,17 +63,13 @@ export default function App() {
   }, [token]);
 
   function navigate(target) {
-    const path = target === 'admin' ? '/admin' : '/';
+    const path = target === 'admin' ? '/admin' : target === 'ctv' ? '/ctv' : '/';
     window.history.pushState({}, '', path);
     setPage(target);
   }
 
   function openAuth(mode) {
     setAuthError('');
-    setAuthSuccess('');
-    setOtpSent(false);
-    setOtpInput('');
-    confirmationRef.current = null;
     setAuthModal(mode);
   }
 
@@ -88,7 +83,6 @@ export default function App() {
 
   async function handleGoogleLogin() {
     setAuthError('');
-    setAuthSuccess('');
     setAuthBusy(true);
     try {
       const idToken = await signInWithGooglePopup();
@@ -107,7 +101,6 @@ export default function App() {
   async function handleAuthSubmit(e) {
     e.preventDefault();
     setAuthError('');
-    setAuthSuccess('');
     setAuthBusy(true);
     try {
       const data =
@@ -124,49 +117,6 @@ export default function App() {
       setPwInput('');
     } catch (err) {
       setAuthError(err.message);
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function handleSendOtp() {
-    setAuthError('');
-    setAuthSuccess('');
-    setAuthBusy(true);
-    try {
-      const confirmation = await sendFirebasePhoneOtp(phoneInput, 'recaptcha-container');
-      confirmationRef.current = confirmation;
-      setOtpSent(true);
-      setAuthSuccess('Đã gửi mã OTP 6 số về số điện thoại của bạn!');
-    } catch (err) {
-      setAuthError(err.message || 'Không gửi được mã OTP. Vui lòng kiểm tra SĐT và thử lại.');
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function handleVerifyOtp(e) {
-    e.preventDefault();
-    if (!confirmationRef.current) {
-      setAuthError('Vui lòng bấm Gửi OTP trước.');
-      return;
-    }
-    setAuthError('');
-    setAuthSuccess('');
-    setAuthBusy(true);
-    try {
-      const cred = await confirmationRef.current.confirm(otpInput.trim());
-      const idToken = await cred.user.getIdToken();
-      const data = await api.firebaseLogin(idToken, nameInput);
-      localStorage.setItem('lg_user_token', data.token);
-      setToken(data.token);
-      setUser(data.user);
-      setAuthModal('');
-      setPhoneInput('');
-      setOtpInput('');
-      setNameInput('');
-    } catch (err) {
-      setAuthError(err.message || 'Mã OTP không đúng hoặc đã hết hạn.');
     } finally {
       setAuthBusy(false);
     }
@@ -231,10 +181,14 @@ export default function App() {
                   </button>
                 </>
               )
-            ) : (
-              <button className="btn btn-gold" onClick={() => navigate('shop')}>
-                <Store size={14} /> Trang bán hàng
-              </button>
+            ) : null}
+            {page !== 'shop' && (
+              <>
+                {page === 'admin' && <button className="btn" onClick={() => navigate('ctv')}>Cổng CTV</button>}
+                <button className="btn btn-gold" onClick={() => navigate('shop')}>
+                  <Store size={14} /> Trang bán hàng
+                </button>
+              </>
             )}
           </div>
         </header>
@@ -243,6 +197,8 @@ export default function App() {
       <main>
         {page === 'admin' ? (
           <AdminDashboard />
+        ) : page === 'ctv' ? (
+          <CollaboratorPortal />
         ) : (
           <Storefront
             authToken={token}
@@ -252,7 +208,7 @@ export default function App() {
         )}
       </main>
 
-      {(authModal === 'login' || authModal === 'register' || authModal === 'phone') && (
+      {(authModal === 'login' || authModal === 'register') && (
         <div className="modal-backdrop" onClick={() => setAuthModal('')}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div
@@ -266,7 +222,6 @@ export default function App() {
               <h2 className="section-title" style={{ margin: 0 }}>
                 {authModal === 'register' && 'Đăng ký tài khoản'}
                 {authModal === 'login' && 'Đăng nhập tài khoản'}
-                {authModal === 'phone' && 'Xác thực Số điện thoại (OTP)'}
               </h2>
               <button type="button" className="btn" style={{ padding: 6 }} onClick={() => setAuthModal('')}>
                 <X size={16} />
@@ -290,18 +245,9 @@ export default function App() {
               >
                 Đăng ký
               </button>
-              <button
-                type="button"
-                className={`mitm-mini-btn ${authModal === 'phone' ? 'btn-gold' : ''}`}
-                style={{ flex: 1, padding: '8px 10px' }}
-                onClick={() => openAuth('phone')}
-              >
-                Xác thực SĐT
-              </button>
             </div>
 
             {authError && <div className="alert alert-error">{authError}</div>}
-            {authSuccess && <div className="alert alert-success">{authSuccess}</div>}
 
             {(authModal === 'login' || authModal === 'register') && (
               <>
@@ -394,69 +340,6 @@ export default function App() {
               </>
             )}
 
-            {authModal === 'phone' && (
-              <form onSubmit={handleVerifyOtp}>
-                <div className="field">
-                  <label>Tên hiển thị (nếu lần đầu đăng nhập)</label>
-                  <input
-                    className="input"
-                    placeholder="VD: Minh Anh"
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label>Số điện thoại Việt Nam *</label>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <input
-                      className="input"
-                      required
-                      placeholder="09xx xxx xxx"
-                      value={phoneInput}
-                      onChange={(e) => setPhoneInput(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-gold"
-                      style={{ whiteSpace: 'nowrap' }}
-                      disabled={authBusy || !phoneInput.trim()}
-                      onClick={handleSendOtp}
-                    >
-                      <Phone size={14} /> {otpSent ? 'Gửi lại' : 'Gửi OTP'}
-                    </button>
-                  </div>
-                </div>
-
-                <div
-                  id="recaptcha-container"
-                  style={{ marginBottom: 12, display: 'flex', justifyContent: 'center' }}
-                />
-
-                {otpSent && (
-                  <>
-                    <div className="field">
-                      <label>Mã OTP (6 số) *</label>
-                      <input
-                        className="input mono"
-                        required
-                        maxLength={6}
-                        placeholder="123456"
-                        value={otpInput}
-                        onChange={(e) => setOtpInput(e.target.value)}
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="btn btn-gold"
-                      style={{ width: '100%' }}
-                      disabled={authBusy}
-                    >
-                      {authBusy ? 'Đang xác thực...' : 'Xác thực OTP & Đăng nhập'}
-                    </button>
-                  </>
-                )}
-              </form>
-            )}
           </div>
         </div>
       )}

@@ -10,10 +10,13 @@ import {
   RotateCcw,
   Save,
   Search,
+  ShieldCheck,
   Settings,
   Tag,
   Ticket,
   Trash2,
+  UserPlus,
+  Users,
   Webhook,
   XCircle,
 } from 'lucide-react';
@@ -30,10 +33,81 @@ const EMPTY_COUPON = {
   active: true,
 };
 
-export default function AdminDashboard() {
-  const [token, setToken] = useState(() => sessionStorage.getItem('lg_admin_token') || '');
+const COLLABORATOR_PERMISSION_OPTIONS = [
+  {
+    id: 'ctv.overview',
+    label: 'Tổng quan CTV',
+    description: 'Xem lượt kích hoạt, khách, doanh thu và biểu đồ 7 ngày.',
+  },
+  {
+    id: 'ctv.activate',
+    label: 'Kích hoạt gói',
+    description: 'Kiểm tra username Locket, chọn gói và dùng lượt CTV để kích hoạt.',
+  },
+  {
+    id: 'ctv.customers',
+    label: 'Khách hàng',
+    description: 'Xem trạng thái gói, hạn sử dụng và lỗi của khách do CTV này kích hoạt.',
+  },
+  {
+    id: 'ctv.topup',
+    label: 'Nạp lượt',
+    description: 'Tạo mã QR/SePay và xem lịch sử cộng lượt.',
+  },
+  {
+    id: 'ctv.pricing',
+    label: 'Giá bán riêng',
+    description: 'Tùy chỉnh giá niêm yết cho khách của tài khoản CTV này.',
+  },
+  {
+    id: 'ctv.leaderboard',
+    label: 'Bảng xếp hạng',
+    description: 'Xem số lượt kích hoạt và thứ hạng CTV, tên người khác được ẩn.',
+  },
+  {
+    id: 'ctv.customize',
+    label: 'Tùy chỉnh nội dung',
+    description: 'Lưu lời nhắn, tên widget, thứ tự filter, sticker, photobooth và thông báo.',
+  },
+  {
+    id: 'ctv.api',
+    label: 'Tài liệu API',
+    description: 'Xem hướng dẫn kết nối API của cổng CTV.',
+  },
+  {
+    id: 'ctv.account',
+    label: 'Tài khoản CTV',
+    description: 'Xem trạng thái tài khoản và số dư lượt.',
+  },
+];
+
+const DEFAULT_CTV_PERMISSIONS = [
+  'ctv.overview', 'ctv.activate', 'ctv.customers', 'ctv.topup', 'ctv.pricing',
+  'ctv.leaderboard', 'ctv.customize', 'ctv.api', 'ctv.account',
+];
+
+function hasPermission(principal, permission) {
+  if (principal?.role === 'admin') return true;
+  const permissions = new Set(principal?.permissions || []);
+  return permissions.has(permission);
+}
+
+function firstAllowedTab(principal) {
+  if (hasPermission(principal, 'orders.read')) return 'orders';
+  if (hasPermission(principal, 'packages.read')) return 'packages';
+  if (hasPermission(principal, 'coupons.read')) return 'coupons';
+  if (hasPermission(principal, 'webhooks.read')) return 'webhooks';
+  if (principal?.role === 'admin') return 'settings';
+  return 'orders';
+}
+
+export default function AdminDashboard({ mode = 'admin' }) {
+  const isCollaboratorPortal = mode === 'collaborator';
+  const tokenStorageKey = isCollaboratorPortal ? 'lg_ctv_token' : 'lg_admin_token';
+  const [token, setToken] = useState(() => sessionStorage.getItem(tokenStorageKey) || '');
   const [pwInput, setPwInput] = useState('');
-  const [authed, setAuthed] = useState(Boolean(sessionStorage.getItem('lg_admin_token')));
+  const [authed, setAuthed] = useState(Boolean(sessionStorage.getItem(tokenStorageKey)));
+  const [principal, setPrincipal] = useState(null);
 
   const [tab, setTab] = useState('orders');
   const [statusFilter, setStatusFilter] = useState('');
@@ -50,34 +124,73 @@ export default function AdminDashboard() {
   const [whStatus, setWhStatus] = useState('');
   const [whOrderCode, setWhOrderCode] = useState('');
   const [settings, setSettings] = useState(null);
+  const [collaborators, setCollaborators] = useState([]);
+  const [collaboratorForm, setCollaboratorForm] = useState({
+    displayName: '',
+    permissions: DEFAULT_CTV_PERMISSIONS,
+  });
+  const [collaboratorEdits, setCollaboratorEdits] = useState({});
+  const [issuedAccessCode, setIssuedAccessCode] = useState(null);
 
   const [loading, setLoading] = useState(false);
   const [busyCode, setBusyCode] = useState('');
   const [testingAlert, setTestingAlert] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
 
-  async function loadAll(tok = token) {
-    if (!tok) return;
+  async function loadAll(tok = token, actor = principal) {
+    if (!tok || !actor) return;
     setLoading(true);
     try {
-      const [ordersData, pkgsData, couponsData, logsData, settingsData] = await Promise.all([
-        api.adminGetOrders(tok, {
+      const requests = [];
+      if (hasPermission(actor, 'orders.read')) {
+        requests.push(['orders', api.adminGetOrders(tok, {
           status: statusFilter,
           q: searchQ,
           from: dateFrom,
           to: dateTo,
-        }),
-        api.adminGetPackages(tok),
-        api.adminGetCoupons(tok),
-        api.adminGetWebhookLogs(tok, { status: whStatus, orderCode: whOrderCode }),
-        api.adminGetSettings(tok),
-      ]);
-      setOrders(ordersData.orders || []);
-      setSummary(ordersData.summary || {});
-      setPackages(pkgsData.packages || []);
-      setCoupons(couponsData.coupons || []);
-      setWebhookLogs(logsData.logs || []);
-      setSettings(settingsData.settings || {});
+        })]);
+      }
+      if (hasPermission(actor, 'packages.read')) requests.push(['packages', api.adminGetPackages(tok)]);
+      if (hasPermission(actor, 'coupons.read')) requests.push(['coupons', api.adminGetCoupons(tok)]);
+      if (hasPermission(actor, 'webhooks.read')) {
+        requests.push(['webhooks', api.adminGetWebhookLogs(tok, { status: whStatus, orderCode: whOrderCode })]);
+      }
+      if (actor.role === 'admin') {
+        requests.push(['settings', api.adminGetSettings(tok)]);
+        requests.push(['collaborators', api.adminGetCollaborators(tok)]);
+      }
+      const results = await Promise.all(
+        requests.map(async ([key, promise]) => [key, await promise])
+      );
+      for (const [key, data] of results) {
+        if (key === 'orders') {
+          setOrders(data.orders || []);
+          setSummary(data.summary || {});
+        } else if (key === 'packages') {
+          setPackages(data.packages || []);
+        } else if (key === 'coupons') {
+          setCoupons(data.coupons || []);
+        } else if (key === 'webhooks') {
+          setWebhookLogs(data.logs || []);
+        } else if (key === 'settings') {
+          setSettings(data.settings || {});
+        } else if (key === 'collaborators') {
+          const list = data.collaborators || [];
+          setCollaborators(list);
+          setCollaboratorEdits(
+            Object.fromEntries(
+              list.map((collaborator) => [
+                collaborator.id,
+                {
+                  displayName: collaborator.displayName || '',
+                  active: collaborator.active,
+                  permissions: collaborator.permissions || [],
+                },
+              ])
+            )
+          );
+        }
+      }
     } catch (err) {
       if (err.status === 401 || err.message.includes('hết hạn') || err.message.includes('mật khẩu')) {
         handleLogout();
@@ -89,20 +202,43 @@ export default function AdminDashboard() {
   }
 
   useEffect(() => {
-    if (authed) {
-      loadAll();
+    if (!token) {
+      setPrincipal(null);
+      return undefined;
     }
-  }, [authed, statusFilter, whStatus]);
+    let cancelled = false;
+    const getPrincipal = isCollaboratorPortal ? api.collaboratorGetMe : api.adminGetMe;
+    getPrincipal(token)
+      .then((data) => {
+        if (cancelled) return;
+        setPrincipal(data.principal || null);
+        setTab(firstAllowedTab(data.principal));
+      })
+      .catch(() => {
+        if (!cancelled) handleLogout();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (authed && principal) loadAll(token, principal);
+  }, [authed, token, principal, statusFilter, whStatus]);
 
   async function handleLogin(e) {
     e.preventDefault();
     setMessage({ type: '', text: '' });
     try {
-      const data = await api.adminLogin(pwInput);
+      const data = isCollaboratorPortal
+        ? await api.collaboratorLogin(pwInput)
+        : await api.adminLogin(pwInput);
       const adminToken = data.token;
       sessionStorage.removeItem('lg_admin_pw');
-      sessionStorage.setItem('lg_admin_token', adminToken);
+      sessionStorage.setItem(tokenStorageKey, adminToken);
       setToken(adminToken);
+      setPrincipal(data.principal || null);
+      setTab(firstAllowedTab(data.principal));
       setPwInput('');
       setAuthed(true);
     } catch (err) {
@@ -111,10 +247,92 @@ export default function AdminDashboard() {
   }
 
   function handleLogout() {
-    sessionStorage.removeItem('lg_admin_token');
+    sessionStorage.removeItem(tokenStorageKey);
     sessionStorage.removeItem('lg_admin_pw');
     setToken('');
+    setPrincipal(null);
     setAuthed(false);
+  }
+
+  function updateCollaboratorDraft(id, patch) {
+    setCollaboratorEdits((current) => ({
+      ...current,
+      [id]: { ...(current[id] || {}), ...patch },
+    }));
+  }
+
+  function toggleCollaboratorPermission(id, permission) {
+    const current = collaboratorEdits[id] || { permissions: [] };
+    const permissions = new Set(current.permissions || []);
+    if (permissions.has(permission)) permissions.delete(permission);
+    else permissions.add(permission);
+    updateCollaboratorDraft(id, { permissions: [...permissions] });
+  }
+
+  function toggleNewCollaboratorPermission(permission) {
+    const permissions = new Set(collaboratorForm.permissions);
+    if (permissions.has(permission)) permissions.delete(permission);
+    else permissions.add(permission);
+    setCollaboratorForm({ ...collaboratorForm, permissions: [...permissions] });
+  }
+
+  async function createNewCollaborator(e) {
+    e.preventDefault();
+    setMessage({ type: '', text: '' });
+    try {
+      const result = await api.adminCreateCollaborator(token, collaboratorForm);
+      setIssuedAccessCode({ displayName: result.collaborator.displayName, accessCode: result.accessCode });
+      setCollaboratorForm({ displayName: '', permissions: DEFAULT_CTV_PERMISSIONS });
+      setMessage({ type: 'success', text: 'Đã tạo CTV. Hãy gửi mã truy cập hiển thị bên dưới cho người này.' });
+      await loadAll();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  }
+
+  async function saveCollaborator(id) {
+    const draft = collaboratorEdits[id];
+    if (!draft) return;
+    setBusyCode(id);
+    setMessage({ type: '', text: '' });
+    try {
+      await api.adminUpdateCollaborator(token, id, {
+        displayName: draft.displayName,
+        active: Boolean(draft.active),
+        permissions: draft.permissions || [],
+      });
+      setMessage({ type: 'success', text: 'Đã cập nhật quyền cộng tác viên.' });
+      await loadAll();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setBusyCode('');
+    }
+  }
+
+  async function rotateCollaboratorCode(collaborator) {
+    setBusyCode(collaborator.id);
+    setMessage({ type: '', text: '' });
+    try {
+      const result = await api.adminRotateCollaboratorCode(token, collaborator.id);
+      setIssuedAccessCode({ displayName: collaborator.displayName, accessCode: result.accessCode });
+      setMessage({ type: 'success', text: 'Mã mới đã tạo; mã cũ không còn đăng nhập được.' });
+      await loadAll();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setBusyCode('');
+    }
+  }
+
+  async function copyIssuedAccessCode() {
+    if (!issuedAccessCode?.accessCode) return;
+    try {
+      await navigator.clipboard.writeText(issuedAccessCode.accessCode);
+      setMessage({ type: 'success', text: 'Đã sao chép mã truy cập.' });
+    } catch {
+      setMessage({ type: 'error', text: 'Không thể sao chép tự động. Hãy chọn và sao chép mã.' });
+    }
   }
 
   async function approveOrder(orderCode) {
@@ -239,7 +457,7 @@ export default function AdminDashboard() {
     setMessage({ type: '', text: '' });
     try {
       await api.adminUpdateSettings(token, settings);
-      setMessage({ type: 'success', text: 'Đã lưu cấu hình cửa hàng, VietQR, PayOS & thông báo.' });
+      setMessage({ type: 'success', text: 'Đã lưu cấu hình cửa hàng, VietQR, SePay & thông báo.' });
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
     }
@@ -260,19 +478,20 @@ export default function AdminDashboard() {
 
   if (!authed) {
     return (
-      <div className="container" style={{ maxWidth: 420, paddingTop: 64 }}>
+      <div className="container" style={{ maxWidth: 440, paddingTop: 64 }}>
         <form className="card" onSubmit={handleLogin}>
           <h2 className="section-title">
-            <Lock size={18} color="#ffcb2b" /> Đăng nhập Quản trị viên
+            <Lock size={18} color="#ffcb2b" /> {isCollaboratorPortal ? 'Đăng nhập Cổng CTV' : 'Đăng nhập Admin'}
           </h2>
           {message.text && <div className="alert alert-error">{message.text}</div>}
           <div className="field">
-            <label>Mật khẩu Admin (ADMIN_PASSWORD)</label>
+            <label>{isCollaboratorPortal ? 'Mã truy cập do Admin cấp' : 'Mật khẩu Admin'}</label>
             <input
               type="password"
               className="input"
               required
-              placeholder="Nhập mật khẩu..."
+              autoComplete="off"
+              placeholder={isCollaboratorPortal ? 'CTV-••••••••••••••••' : 'Nhập mật khẩu Admin...'}
               value={pwInput}
               onChange={(e) => setPwInput(e.target.value)}
             />
@@ -281,11 +500,17 @@ export default function AdminDashboard() {
             Đăng nhập
           </button>
           <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--muted)' }}>
-            Phiên đăng nhập sử dụng token ký số có thời hạn 24 giờ (không lưu mật khẩu thô).
+            {isCollaboratorPortal
+              ? 'Mỗi mã CTV do Admin tạo có thể bị thu hồi hoặc cấp lại bất cứ lúc nào.'
+              : 'Phiên đăng nhập Admin sử dụng token ký số có thời hạn 24 giờ.'}
           </p>
         </form>
       </div>
     );
+  }
+
+  if (!principal) {
+    return <div className="container" style={{ paddingTop: 48 }}>Đang xác thực phiên quản trị...</div>;
   }
 
   return (
@@ -300,38 +525,58 @@ export default function AdminDashboard() {
           marginBottom: 20,
         }}
       >
-        <h1 style={{ margin: 0, fontSize: 24 }}>Quản trị Locket Gold Store</h1>
+        <h1 style={{ margin: 0, fontSize: 24 }}>
+          {isCollaboratorPortal ? `Cổng cộng tác viên · ${principal.displayName}` : 'Quản trị Locket Gold Store'}
+        </h1>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            className={`btn ${tab === 'orders' ? 'btn-gold' : ''}`}
-            onClick={() => setTab('orders')}
-          >
-            Đơn hàng ({summary.total || 0})
-          </button>
-          <button
-            className={`btn ${tab === 'packages' ? 'btn-gold' : ''}`}
-            onClick={() => setTab('packages')}
-          >
-            <Tag size={15} /> Bảng giá
-          </button>
-          <button
-            className={`btn ${tab === 'coupons' ? 'btn-gold' : ''}`}
-            onClick={() => setTab('coupons')}
-          >
-            <Ticket size={15} /> Voucher ({coupons.length})
-          </button>
-          <button
-            className={`btn ${tab === 'webhooks' ? 'btn-gold' : ''}`}
-            onClick={() => setTab('webhooks')}
-          >
-            <Webhook size={15} /> Nhật ký Webhook
-          </button>
-          <button
-            className={`btn ${tab === 'settings' ? 'btn-gold' : ''}`}
-            onClick={() => setTab('settings')}
-          >
-            <Settings size={15} /> Cài đặt
-          </button>
+          {hasPermission(principal, 'orders.read') && (
+            <button
+              className={`btn ${tab === 'orders' ? 'btn-gold' : ''}`}
+              onClick={() => setTab('orders')}
+            >
+              Đơn hàng ({summary.total || 0})
+            </button>
+          )}
+          {hasPermission(principal, 'packages.read') && (
+            <button
+              className={`btn ${tab === 'packages' ? 'btn-gold' : ''}`}
+              onClick={() => setTab('packages')}
+            >
+              <Tag size={15} /> Bảng giá
+            </button>
+          )}
+          {hasPermission(principal, 'coupons.read') && (
+            <button
+              className={`btn ${tab === 'coupons' ? 'btn-gold' : ''}`}
+              onClick={() => setTab('coupons')}
+            >
+              <Ticket size={15} /> Voucher ({coupons.length})
+            </button>
+          )}
+          {hasPermission(principal, 'webhooks.read') && (
+            <button
+              className={`btn ${tab === 'webhooks' ? 'btn-gold' : ''}`}
+              onClick={() => setTab('webhooks')}
+            >
+              <Webhook size={15} /> Nhật ký Webhook
+            </button>
+          )}
+          {principal.role === 'admin' && (
+            <>
+              <button
+                className={`btn ${tab === 'collaborators' ? 'btn-gold' : ''}`}
+                onClick={() => setTab('collaborators')}
+              >
+                <Users size={15} /> Cộng tác viên ({collaborators.length})
+              </button>
+              <button
+                className={`btn ${tab === 'settings' ? 'btn-gold' : ''}`}
+                onClick={() => setTab('settings')}
+              >
+                <Settings size={15} /> Cài đặt
+              </button>
+            </>
+          )}
           <button className="btn" onClick={() => loadAll()} disabled={loading}>
             <RefreshCw size={15} /> Làm mới
           </button>
@@ -347,7 +592,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      <div className="stats-grid">
+      {hasPermission(principal, 'orders.finance') && <div className="stats-grid">
         <div className="stat-card">
           <div className="stat-label">Chờ thanh toán / Hết hạn</div>
           <div className="stat-value" style={{ color: '#fbbf24' }}>
@@ -381,17 +626,19 @@ export default function AdminDashboard() {
             {formatVnd(summary.cost || 0)}) • Hôm nay: {formatVnd(summary.revenueToday || 0)}
           </div>
         </div>
-      </div>
+      </div>}
 
-      {tab === 'orders' && (
+      {tab === 'orders' && hasPermission(principal, 'orders.read') && (
         <div className="card">
           <div className="admin-toolbar">
             <h2 className="section-title" style={{ margin: 0, marginRight: 'auto' }}>
               Danh sách đơn hàng
             </h2>
-            <button type="button" className="btn" onClick={exportCsv}>
-              <Download size={15} /> Xuất CSV
-            </button>
+            {hasPermission(principal, 'orders.export') && (
+              <button type="button" className="btn" onClick={exportCsv}>
+                <Download size={15} /> Xuất CSV
+              </button>
+            )}
           </div>
 
           <form
@@ -450,16 +697,16 @@ export default function AdminDashboard() {
                   <th>Mã đơn</th>
                   <th>Khách Locket</th>
                   <th>Gói / OS</th>
-                  <th>Thu / Lãi</th>
+                  {hasPermission(principal, 'orders.finance') && <th>Thu / Lãi</th>}
                   <th>Liên hệ</th>
                   <th>Trạng thái</th>
-                  <th>Thao tác</th>
+                  {hasPermission(principal, 'orders.manage') && <th>Thao tác</th>}
                 </tr>
               </thead>
               <tbody>
                 {orders.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', color: 'var(--muted)' }}>
+                    <td colSpan={5 + Number(hasPermission(principal, 'orders.finance')) + Number(hasPermission(principal, 'orders.manage'))} style={{ textAlign: 'center', color: 'var(--muted)' }}>
                       Không có đơn hàng nào khớp bộ lọc.
                     </td>
                   </tr>
@@ -492,7 +739,7 @@ export default function AdminDashboard() {
                             </div>
                           )}
                         </td>
-                        <td>
+                        {hasPermission(principal, 'orders.finance') && <td>
                           <strong>{formatVnd(o.amount)}</strong>
                           {o.couponCode && (
                             <div style={{ fontSize: 11.5, color: 'var(--gold-strong)' }}>
@@ -504,7 +751,7 @@ export default function AdminDashboard() {
                               Lãi: {formatVnd(orderProfit)}
                             </div>
                           )}
-                        </td>
+                        </td>}
                         <td>{o.contact || '—'}</td>
                         <td>
                           <span className={`status-badge status-${o.status}`}>{o.status}</span>
@@ -519,7 +766,7 @@ export default function AdminDashboard() {
                             </div>
                           )}
                         </td>
-                        <td>
+                        {hasPermission(principal, 'orders.manage') && <td>
                           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                             {(o.status === 'paid_pending_activation' || o.status === 'failed') && (
                               <button
@@ -556,7 +803,7 @@ export default function AdminDashboard() {
                                 </button>
                               )}
                           </div>
-                        </td>
+                        </td>}
                       </tr>
                     );
                   })
@@ -567,7 +814,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {tab === 'packages' && (
+      {tab === 'packages' && hasPermission(principal, 'packages.read') && (
         <div className="card">
           <h2 className="section-title">Chỉnh sửa giá bán lẻ & giá vốn CTV</h2>
           <div className="table-wrap">
@@ -672,7 +919,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {tab === 'coupons' && (
+      {tab === 'coupons' && hasPermission(principal, 'coupons.read') && (
         <div className="layout-grid" style={{ gridTemplateColumns: '1fr 1.5fr' }}>
           <form className="card" onSubmit={saveCoupon}>
             <h2 className="section-title">
@@ -834,7 +1081,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {tab === 'webhooks' && (
+      {tab === 'webhooks' && hasPermission(principal, 'webhooks.read') && (
         <div className="card">
           <form
             className="admin-toolbar"
@@ -923,9 +1170,89 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {tab === 'settings' && settings && (
+      {tab === 'collaborators' && principal.role === 'admin' && (
+        <div className="layout-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', alignItems: 'start' }}>
+          <form className="card" onSubmit={createNewCollaborator}>
+            <h2 className="section-title"><UserPlus size={17} color="#ffd266" /> Thêm cộng tác viên</h2>
+            <p style={{ marginTop: -4, color: 'var(--muted)', fontSize: 13 }}>
+              Sau khi tạo, Admin nhận một mã CTV duy nhất để gửi cho cộng tác viên.
+            </p>
+            <div className="field">
+              <label>Tên hiển thị</label>
+              <input className="input" required maxLength={80} value={collaboratorForm.displayName} onChange={(e) => setCollaboratorForm({ ...collaboratorForm, displayName: e.target.value })} />
+            </div>
+            <div className="field">
+              <label>Quyền truy cập</label>
+              <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>
+                {COLLABORATOR_PERMISSION_OPTIONS.map((option) => (
+                  <label key={option.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 9, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={collaboratorForm.permissions.includes(option.id)} onChange={() => toggleNewCollaboratorPermission(option.id)} style={{ marginTop: 3 }} />
+                    <span><strong>{option.label}</strong><span style={{ display: 'block', color: 'var(--muted)', fontSize: 12 }}>{option.description}</span></span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="alert" style={{ fontSize: 12, color: 'var(--muted)' }}>
+              <ShieldCheck size={14} style={{ verticalAlign: 'text-bottom' }} /> Cài đặt cửa hàng, thông tin thanh toán, secret webhook và quản lý tài khoản chỉ dành cho Admin.
+            </div>
+            <button type="submit" className="btn btn-gold" style={{ width: '100%' }}><UserPlus size={15} /> Tạo tài khoản</button>
+            {issuedAccessCode && (
+              <div className="alert alert-success" style={{ marginTop: 14 }}>
+                <strong>Mã truy cập mới · {issuedAccessCode.displayName}</strong>
+                <div className="mono" style={{ margin: '8px 0', padding: 10, borderRadius: 8, background: 'var(--bg-soft)', wordBreak: 'break-all', color: 'var(--gold-strong)' }}>{issuedAccessCode.accessCode}</div>
+                <button type="button" className="btn" onClick={copyIssuedAccessCode}>Sao chép mã</button>
+                <div style={{ marginTop: 7, fontSize: 12 }}>Mã chỉ hiện ở đây một lần. Lưu lại hoặc gửi riêng cho cộng tác viên.</div>
+              </div>
+            )}
+          </form>
+
+          <div className="card">
+            <h2 className="section-title"><Users size={17} /> Tài khoản cộng tác viên</h2>
+            {collaborators.length === 0 ? (
+              <p style={{ color: 'var(--muted)' }}>Chưa có tài khoản cộng tác viên.</p>
+            ) : (
+              <div style={{ display: 'grid', gap: 14 }}>
+                {collaborators.map((collaborator) => {
+                  const draft = collaboratorEdits[collaborator.id] || { displayName: collaborator.displayName, active: collaborator.active, permissions: collaborator.permissions || [] };
+                  return (
+                    <details key={collaborator.id} style={{ border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden' }}>
+                      <summary style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, padding: 13, cursor: 'pointer', background: 'var(--bg-soft)' }}>
+                        <div><strong>{collaborator.displayName}</strong><div style={{ color: 'var(--muted)', fontSize: 12 }}>Số dư: {collaborator.creditBalance || 0} lượt · Mã: {collaborator.id}</div></div>
+                        <span className={`status-badge ${collaborator.active ? 'status-activated' : 'status-cancelled'}`}>{collaborator.active ? 'Đang hoạt động' : 'Đã khóa'}</span>
+                      </summary>
+                      <div style={{ padding: 14, borderTop: '1px solid var(--border)' }}>
+                        <div style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 12 }}>Đăng nhập gần nhất: {collaborator.lastLoginAt ? new Date(collaborator.lastLoginAt).toLocaleString('vi-VN') : 'Chưa đăng nhập'}</div>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', marginBottom: 14 }}><input type="checkbox" checked={Boolean(draft.active)} onChange={(e) => updateCollaboratorDraft(collaborator.id, { active: e.target.checked })} /> Tài khoản đang hoạt động</label>
+                        <div className="field">
+                          <label>Tên hiển thị</label>
+                          <input className="input" maxLength={80} value={draft.displayName || ''} onChange={(e) => updateCollaboratorDraft(collaborator.id, { displayName: e.target.value })} />
+                        </div>
+                        <div className="field">
+                          <label>Quyền truy cập</label>
+                          <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>
+                            {COLLABORATOR_PERMISSION_OPTIONS.map((option) => (
+                              <label key={option.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 9, cursor: 'pointer' }}>
+                                <input type="checkbox" checked={(draft.permissions || []).includes(option.id)} onChange={() => toggleCollaboratorPermission(collaborator.id, option.id)} style={{ marginTop: 3 }} />
+                                <span><strong>{option.label}</strong><span style={{ display: 'block', color: 'var(--muted)', fontSize: 12 }}>{option.description}</span></span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                        <button type="button" className="btn btn-gold" disabled={busyCode === collaborator.id} onClick={() => saveCollaborator(collaborator.id)}><Save size={14} /> {busyCode === collaborator.id ? 'Đang lưu...' : 'Lưu quyền & tài khoản'}</button>
+                        <button type="button" className="btn" style={{ marginLeft: 8 }} disabled={busyCode === collaborator.id} onClick={() => rotateCollaboratorCode(collaborator)}><RefreshCw size={14} /> Tạo mã truy cập mới</button>
+                      </div>
+                    </details>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'settings' && principal.role === 'admin' && settings && (
         <form className="card" onSubmit={saveShopSettings} style={{ maxWidth: 600 }}>
-          <h2 className="section-title">Cấu hình tài khoản, VietQR, PayOS & Thông báo</h2>
+          <h2 className="section-title">Cấu hình tài khoản, VietQR, SePay & Thông báo</h2>
           <div className="field">
             <label>Tên Shop</label>
             <input
@@ -1024,47 +1351,6 @@ export default function AdminDashboard() {
               value={settings.googleClientId || ''}
               onChange={(e) => setSettings({ ...settings, googleClientId: e.target.value })}
             />
-          </div>
-          <div className="field">
-            <label>PayOS Client ID</label>
-            <input
-              className="input mono"
-              placeholder="Client ID từ my.payos.vn..."
-              value={settings.payosClientId || ''}
-              onChange={(e) => setSettings({ ...settings, payosClientId: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>PayOS API Key</label>
-            <input
-              className="input mono"
-              placeholder="API Key từ my.payos.vn..."
-              value={settings.payosApiKey || ''}
-              onChange={(e) => setSettings({ ...settings, payosApiKey: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>PayOS Checksum Key</label>
-            <input
-              className="input mono"
-              placeholder="Checksum Key từ my.payos.vn..."
-              value={settings.payosChecksumKey || ''}
-              onChange={(e) => setSettings({ ...settings, payosChecksumKey: e.target.value })}
-            />
-          </div>
-          <div
-            className="alert"
-            style={{
-              background: 'var(--bg-soft)',
-              border: '1px solid var(--border)',
-              color: 'var(--muted)',
-              fontSize: 12.5,
-            }}
-          >
-            <strong style={{ color: 'var(--text)' }}>Webhook PayOS:</strong>
-            <div className="mono" style={{ marginTop: 4, color: 'var(--gold-strong)', wordBreak: 'break-all' }}>
-              {window.location.origin}/api/webhook/payos
-            </div>
           </div>
           <div className="field">
             <label>Webhook Secret (SePay API Key)</label>

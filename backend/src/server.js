@@ -9,18 +9,26 @@ import { closeDatabase, initDatabase, isDatabaseConfigured } from './db.js';
 import { sendAdminAlert } from './notify.js';
 import {
   addWebhookLog,
+  changeCollaboratorCredits,
+  completeCollaboratorTopup,
+  createCollaborator,
+  createCollaboratorTopup,
   createOrder,
   createUser,
   decrementCouponUsage,
   deleteCoupon,
   expireStaleOrders,
   findCouponByCode,
+  findCollaboratorById,
+  findCollaboratorTopupByCode,
   findOrderByCode,
-  findOrderByPayosCode,
   findUserById,
   findUserByIdentifier,
   getCoupons,
+  getCollaborators,
+  getCollaboratorTopups,
   getOrders,
+  getOrdersByCollaboratorId,
   getOrdersByUserId,
   getLocketPlanLimits,
   getRetailPackages,
@@ -28,8 +36,10 @@ import {
   getWebhookLogs,
   hasUsedFreeTrial,
   incrementCouponUsage,
+  recordCollaboratorLogin,
   saveRetailPackages,
   saveSettings,
+  updateCollaborator,
   updateOrder,
   upsertCoupon,
 } from './store.js';
@@ -39,7 +49,6 @@ import {
   lookupLocketProfile,
   normalizeLocketUsername,
 } from './ctvClient.js';
-import { createPayosPaymentLink, verifyPayosWebhookSignature } from './payos.js';
 
 const app = express();
 
@@ -163,6 +172,17 @@ const TOKEN_SECRET =
 
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const COLLABORATOR_PERMISSIONS = new Set([
+  'ctv.overview',
+  'ctv.activate',
+  'ctv.customers',
+  'ctv.topup',
+  'ctv.pricing',
+  'ctv.leaderboard',
+  'ctv.customize',
+  'ctv.api',
+  'ctv.account',
+]);
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
@@ -176,6 +196,10 @@ function verifyPassword(password, storedHash) {
   const keyBuf = Buffer.from(key, 'hex');
   if (keyBuf.length !== derived.length) return false;
   return crypto.timingSafeEqual(keyBuf, derived);
+}
+
+function createCollaboratorAccessCode() {
+  return `CTV-${crypto.randomBytes(24).toString('base64url')}`;
 }
 
 function signToken(claims, ttlMs) {
@@ -208,6 +232,17 @@ function signUserToken(user) {
 function signAdminToken() {
   const pwTag = crypto.createHash('sha256').update(config.adminPassword).digest('hex').slice(0, 12);
   return signToken({ role: 'admin', pwTag }, ADMIN_TOKEN_TTL_MS);
+}
+
+function signCollaboratorToken(collaborator) {
+  return signToken(
+    {
+      role: 'collaborator',
+      collaboratorId: collaborator.id,
+      authVersion: collaborator.authVersion,
+    },
+    ADMIN_TOKEN_TTL_MS
+  );
 }
 
 function verifyAdminToken(token) {
@@ -254,6 +289,90 @@ function requireAdmin(req, res, next) {
   }
 
   return res.status(401).json({ error: 'Phiên quản trị hết hạn hoặc sai mật khẩu.' });
+}
+
+function hasStaffPermission(principal, permission) {
+  if (principal?.role === 'admin') return true;
+  if (!COLLABORATOR_PERMISSIONS.has(permission)) return false;
+  const permissions = new Set(principal?.permissions || []);
+  return permissions.has(permission);
+}
+
+function safeCollaboratorPermissions(permissions) {
+  return [...new Set((Array.isArray(permissions) ? permissions : []).filter((permission) => COLLABORATOR_PERMISSIONS.has(permission)))];
+}
+
+function publicCollaborator(collaborator) {
+  return {
+    id: collaborator.id,
+    displayName: collaborator.displayName,
+    permissions: safeCollaboratorPermissions(collaborator.permissions),
+    creditBalance: Number(collaborator.creditBalance || 0),
+    priceOverrides: collaborator.priceOverrides || {},
+    customization: collaborator.customization || {},
+    active: Boolean(collaborator.active),
+    createdAt: collaborator.createdAt,
+    updatedAt: collaborator.updatedAt,
+    lastLoginAt: collaborator.lastLoginAt || null,
+  };
+}
+
+async function resolveAdminPrincipal(req) {
+  const bearer = req.headers.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : '';
+  if (bearer && verifyAdminToken(bearer)) {
+    return { role: 'admin', displayName: 'Admin', permissions: ['*'] };
+  }
+
+  const headerPw = req.headers['x-admin-password'] || bearer;
+  if (headerPw && safeEqual(headerPw, config.adminPassword)) {
+    return { role: 'admin', displayName: 'Admin', permissions: ['*'] };
+  }
+
+  const token = verifyToken(bearer);
+  if (!token || token.role !== 'collaborator' || !token.collaboratorId) return null;
+  const collaborator = await findCollaboratorById(token.collaboratorId);
+  if (
+    !collaborator ||
+    !collaborator.active ||
+    Number(token.authVersion) !== Number(collaborator.authVersion)
+  ) {
+    return null;
+  }
+  return {
+    role: 'collaborator',
+    id: collaborator.id,
+    displayName: collaborator.displayName,
+    permissions: safeCollaboratorPermissions(collaborator.permissions),
+    creditBalance: Number(collaborator.creditBalance || 0),
+  };
+}
+
+function requireStaff(permission = '') {
+  return asyncHandler(async (req, res, next) => {
+    const principal = await resolveAdminPrincipal(req);
+    if (!principal) {
+      return res.status(401).json({ error: 'Phiên quản trị hết hạn hoặc không hợp lệ.' });
+    }
+    if (permission && !hasStaffPermission(principal, permission)) {
+      return res.status(403).json({ error: 'Tài khoản cộng tác viên chưa được cấp quyền này.' });
+    }
+    req.adminPrincipal = principal;
+    return next();
+  });
+}
+
+function requireCollaborator(permission = '') {
+  return [
+    requireStaff(permission),
+    (req, res, next) => {
+      if (req.adminPrincipal?.role !== 'collaborator') {
+        return res.status(403).json({ error: 'Tính năng này chỉ dành cho tài khoản CTV.' });
+      }
+      return next();
+    },
+  ];
 }
 
 function evaluateCoupon(coupon, originalAmount) {
@@ -323,6 +442,63 @@ function notifyAdminAsync(settings, payload) {
   const url = settings?.discordWebhookUrl || config.discordWebhookUrl || '';
   if (!url) return;
   sendAdminAlert({ webhookUrl: url, ...payload }).catch(() => {});
+}
+
+let lastUpstreamLowBalanceAlertAt = 0;
+const UPSTREAM_LOW_BALANCE_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+function extractUpstreamRemainingPoints(response) {
+  const candidates = [
+    response?.remaining_points,
+    response?.remainingPoints,
+    response?.remaining_credits,
+    response?.remainingCredits,
+    response?.points_remaining,
+    response?.credits_remaining,
+    response?.balance,
+    response?.data?.remaining_points,
+    response?.data?.remainingPoints,
+    response?.data?.remaining_credits,
+    response?.data?.remainingCredits,
+    response?.data?.balance,
+    response?.account?.remaining_points,
+    response?.account?.remainingPoints,
+    response?.account?.remaining_credits,
+    response?.account?.remainingCredits,
+    response?.account?.balance,
+  ];
+  for (const value of candidates) {
+    if (value === null || value === undefined || String(value).trim() === '') continue;
+    const points = Number(value);
+    if (Number.isFinite(points) && points >= 0) return points;
+  }
+  return null;
+}
+
+function notifyUpstreamLowBalance(settings, response, order, source) {
+  const remainingPoints = extractUpstreamRemainingPoints(response);
+  if (remainingPoints === null) return;
+
+  const threshold = config.upstreamLowBalanceThreshold;
+  const webhookUrl = settings?.discordWebhookUrl || config.discordWebhookUrl || '';
+  if (!webhookUrl) return;
+  if (remainingPoints > threshold) {
+    lastUpstreamLowBalanceAlertAt = 0;
+    return;
+  }
+  if (Date.now() - lastUpstreamLowBalanceAlertAt < UPSTREAM_LOW_BALANCE_ALERT_COOLDOWN_MS) return;
+  lastUpstreamLowBalanceAlertAt = Date.now();
+
+  notifyAdminAsync(settings, {
+    title: '⚠️ Số lượt Reseller upstream sắp hết',
+    color: 0xf59e0b,
+    description: `Tài khoản Reseller còn ${remainingPoints} lượt, đã chạm ngưỡng cảnh báo ${threshold} lượt.`,
+    fields: [
+      { name: 'Đơn vừa xử lý', value: order?.orderCode || '—', inline: true },
+      { name: 'Gói', value: order?.packageName || '—', inline: true },
+      { name: 'Nguồn', value: source || '—', inline: true },
+    ],
+  });
 }
 
 // ---------- Public Endpoints ----------
@@ -430,30 +606,6 @@ app.post(
   })
 );
 
-const otpStore = new Map();
-
-function normalizePhone(raw) {
-  let digits = String(raw || '').replace(/[^\d+]/g, '');
-  if (digits.startsWith('+84')) digits = `0${digits.slice(3)}`;
-  if (digits.startsWith('84') && digits.length >= 11) digits = `0${digits.slice(2)}`;
-  return digits;
-}
-
-app.get(
-  '/api/auth/config',
-  asyncHandler(async (_req, res) => {
-    const settings = await getSettings();
-    const googleClientId = settings.googleClientId || config.googleClientId || '';
-    const smsEnabled = Boolean(config.esms.apiKey && config.esms.secretKey);
-    res.json({
-      firebaseEnabled: Boolean(config.firebaseApiKey),
-      googleEnabled: Boolean(googleClientId),
-      googleClientId,
-      smsEnabled,
-    });
-  })
-);
-
 app.post(
   '/api/auth/firebase',
   authLimiter,
@@ -479,18 +631,15 @@ app.post(
         return res.status(401).json({ error: 'Xác thực Firebase thất bại hoặc token hết hạn.' });
       }
 
-      const identifier = (
-        fbUser.email ||
-        (fbUser.phoneNumber ? normalizePhone(fbUser.phoneNumber) : '') ||
-        fbUser.localId
-      )
-        .trim()
-        .toLowerCase();
+      const identifier = String(fbUser.email || '').trim().toLowerCase();
+      if (!identifier) {
+        return res.status(401).json({ error: 'Tài khoản Google cần có email để đăng nhập.' });
+      }
 
       const displayName =
         String(name || '').trim() ||
         fbUser.displayName ||
-        (fbUser.email ? fbUser.email.split('@')[0] : `Khách ${identifier.slice(-4)}`);
+        identifier.split('@')[0];
 
       let user = await findUserByIdentifier(identifier);
       if (!user) {
@@ -498,9 +647,8 @@ app.post(
           id: `usr_${crypto.randomBytes(6).toString('hex')}`,
           name: displayName,
           identifier,
-          provider: fbUser.phoneNumber ? 'firebase_phone' : 'firebase_google',
+          provider: 'firebase_google',
           firebaseUid: fbUser.localId,
-          phoneVerified: Boolean(fbUser.phoneNumber),
           passwordHash: '',
           createdAt: new Date().toISOString(),
         });
@@ -514,7 +662,6 @@ app.post(
           name: user.name,
           identifier: user.identifier,
           provider: user.provider,
-          phoneVerified: Boolean(user.phoneVerified),
         },
       });
     } catch {
@@ -559,7 +706,6 @@ app.post(
           identifier: email,
           provider: 'google',
           googleSub: payload.sub,
-          phoneVerified: false,
           passwordHash: '',
           createdAt: new Date().toISOString(),
         });
@@ -573,121 +719,11 @@ app.post(
           name: user.name,
           identifier: user.identifier,
           provider: user.provider || 'local',
-          phoneVerified: Boolean(user.phoneVerified),
         },
       });
     } catch {
       return res.status(502).json({ error: 'Không thể kết nối máy chủ xác thực Google.' });
     }
-  })
-);
-
-app.post(
-  '/api/auth/phone/send-otp',
-  authLimiter,
-  asyncHandler(async (req, res) => {
-    const phone = normalizePhone(req.body?.phone);
-    if (!/^0[35789]\d{8}$/.test(phone)) {
-      return res.status(400).json({ error: 'Số điện thoại Việt Nam không hợp lệ (VD: 09xxxxxxxx).' });
-    }
-
-    if (!config.esms.apiKey || !config.esms.secretKey) {
-      return res.status(503).json({
-        error:
-          'Chưa cấu hình dịch vụ SMS OTP (ESMS_API_KEY / ESMS_SECRET_KEY) trên server. Vui lòng dùng Đăng nhập Google hoặc Email/Mật khẩu.',
-      });
-    }
-
-    const existing = otpStore.get(phone);
-    if (existing && Date.now() - existing.sentAt < 45_000) {
-      return res.status(429).json({ error: 'Vui lòng chờ 45 giây trước khi gửi lại mã OTP.' });
-    }
-
-    const otp = String(crypto.randomInt(100000, 999999));
-    otpStore.set(phone, {
-      otp,
-      expiresAt: Date.now() + 5 * 60 * 1000,
-      sentAt: Date.now(),
-      attempts: 0,
-    });
-
-    try {
-      const smsRes = await fetch(
-        'https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ApiKey: config.esms.apiKey,
-            SecretKey: config.esms.secretKey,
-            Phone: phone,
-            Content: `Ma xac thuc Locket Gold Store cua ban la: ${otp}. Hieu luc 5 phut.`,
-            SmsType: '2',
-            Brandname: config.esms.brandname,
-          }),
-          signal: AbortSignal.timeout(10000),
-        }
-      );
-      const smsData = await smsRes.json().catch(() => ({}));
-      if (!smsRes.ok || String(smsData.CodeResult) !== '100') {
-        otpStore.delete(phone);
-        return res.status(502).json({ error: smsData.ErrorMessage || 'Gửi SMS OTP thất bại.' });
-      }
-      return res.json({ ok: true, message: 'Đã gửi mã OTP về số điện thoại của bạn.' });
-    } catch {
-      otpStore.delete(phone);
-      return res.status(502).json({ error: 'Không thể kết nối cổng gửi SMS.' });
-    }
-  })
-);
-
-app.post(
-  '/api/auth/phone/verify-otp',
-  authLimiter,
-  asyncHandler(async (req, res) => {
-    const phone = normalizePhone(req.body?.phone);
-    const otp = String(req.body?.otp || '').trim();
-    const cleanName = String(req.body?.name || '').trim();
-
-    const record = otpStore.get(phone);
-    if (!record || Date.now() > record.expiresAt) {
-      otpStore.delete(phone);
-      return res.status(400).json({ error: 'Mã OTP đã hết hạn hoặc chưa được gửi.' });
-    }
-    if (record.attempts >= 5) {
-      otpStore.delete(phone);
-      return res.status(429).json({ error: 'Nhập sai quá 5 lần. Vui lòng gửi lại mã OTP mới.' });
-    }
-    if (!safeEqual(record.otp, otp)) {
-      record.attempts += 1;
-      return res.status(401).json({ error: 'Mã OTP không chính xác.' });
-    }
-
-    otpStore.delete(phone);
-    let user = await findUserByIdentifier(phone);
-    if (!user) {
-      user = await createUser({
-        id: `usr_${crypto.randomBytes(6).toString('hex')}`,
-        name: cleanName.length >= 2 ? cleanName : `Khách ${phone.slice(-4)}`,
-        identifier: phone,
-        provider: 'phone',
-        phoneVerified: true,
-        passwordHash: '',
-        createdAt: new Date().toISOString(),
-      });
-    }
-
-    const token = signUserToken(user);
-    return res.json({
-      token,
-      user: {
-        id: user.id,
-        name: user.name,
-        identifier: user.identifier,
-        provider: user.provider || 'phone',
-        phoneVerified: true,
-      },
-    });
   })
 );
 
@@ -868,7 +904,6 @@ app.post(
           )
         : [];
     const orderCode = generateOrderCode();
-    const payosOrderCode = Number(`${Date.now().toString().slice(-7)}${crypto.randomInt(10, 99)}`);
     const settings = await getSettings();
     const expireMinutes = Math.max(5, Math.min(1440, Number(settings.orderExpireMinutes || 60)));
 
@@ -879,34 +914,6 @@ app.post(
       amount: finalAmount,
       orderCode,
     });
-    let checkoutUrl = '';
-
-    const payosClientId = settings.payosClientId || config.payos.clientId;
-    const payosApiKey = settings.payosApiKey || config.payos.apiKey;
-    const payosChecksumKey = settings.payosChecksumKey || config.payos.checksumKey;
-
-    if (finalAmount > 0 && payosClientId && payosApiKey && payosChecksumKey) {
-      try {
-        const origin = `${req.protocol}://${req.get('host')}`;
-        const payosData = await createPayosPaymentLink({
-          clientId: payosClientId,
-          apiKey: payosApiKey,
-          checksumKey: payosChecksumKey,
-          orderCodeNum: payosOrderCode,
-          amount: finalAmount,
-          description: orderCode,
-          returnUrl: `${origin}/?order=${orderCode}`,
-          cancelUrl: `${origin}/?order=${orderCode}`,
-        });
-        checkoutUrl = payosData.checkoutUrl || '';
-        if (payosData.qrCode) {
-          qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(payosData.qrCode)}`;
-        }
-      } catch {
-        // Fallback sang VietQR nếu PayOS tạm lỗi
-      }
-    }
-
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     const paymentExpiresAt =
@@ -914,7 +921,6 @@ app.post(
 
     const order = {
       orderCode,
-      payosOrderCode,
       userId: authUser.id,
       username,
       rawInput: String(locketInput || '').trim(),
@@ -937,7 +943,6 @@ app.post(
         bankAccountName: settings.bankAccountName,
         transferContent: orderCode,
         qrUrl,
-        checkoutUrl,
       },
       activationResult: null,
       activationError: null,
@@ -1077,6 +1082,7 @@ async function processOrderActivation(order, options = {}) {
       packageId: order.packageId,
       note: combinedNote,
     });
+    notifyUpstreamLowBalance(settings, result, order, source);
 
     const activatedAt = new Date().toISOString();
     const expiresAt = computeOrderExpiry(activatedAt, order.days);
@@ -1107,6 +1113,7 @@ async function processOrderActivation(order, options = {}) {
 
     return updated;
   } catch (err) {
+    notifyUpstreamLowBalance(settings, err?.payload, order, source);
     const latest = await findOrderByCode(code);
     const nextRetry = Number(latest?.retryCount || 0) + 1;
     const isPaid = Boolean(paid || latest?.paidAt || latest?.status === 'paid_pending_activation');
@@ -1138,13 +1145,526 @@ async function processOrderActivation(order, options = {}) {
 
 // ---------- Admin Endpoints ----------
 
-app.post('/api/admin/login', authLimiter, (req, res) => {
-  const { password } = req.body || {};
-  if (!password || !safeEqual(password, config.adminPassword)) {
-    return res.status(401).json({ error: 'Mật khẩu quản trị không đúng.' });
-  }
-  return res.json({ ok: true, token: signAdminToken() });
+app.post(
+  '/api/admin/login',
+  authLimiter,
+  asyncHandler(async (req, res) => {
+    const { password } = req.body || {};
+    if (!password || !safeEqual(password, config.adminPassword)) {
+      return res.status(401).json({ error: 'Mật khẩu quản trị không đúng.' });
+    }
+    return res.json({
+      ok: true,
+      token: signAdminToken(),
+      principal: { role: 'admin', displayName: 'Admin', permissions: ['*'] },
+    });
+  })
+);
+
+app.post(
+  '/api/ctv/login',
+  authLimiter,
+  asyncHandler(async (req, res) => {
+    const accessCode = String(req.body?.accessCode || '').trim();
+    const collaborators = await getCollaborators();
+    const collaborator = collaborators.find(
+      (item) => item.active && item.accessCodeHash && verifyPassword(accessCode, item.accessCodeHash)
+    );
+    if (!collaborator) {
+      return res.status(401).json({ error: 'Mã truy cập không đúng hoặc tài khoản đã bị khóa.' });
+    }
+    const loggedInCollaborator = await recordCollaboratorLogin(collaborator.id);
+    if (!loggedInCollaborator) {
+      return res.status(401).json({ error: 'Tài khoản cộng tác viên đang bị khóa.' });
+    }
+    return res.json({
+      ok: true,
+      token: signCollaboratorToken(loggedInCollaborator),
+      principal: {
+        role: 'collaborator',
+        id: loggedInCollaborator.id,
+        displayName: loggedInCollaborator.displayName,
+        permissions: safeCollaboratorPermissions(loggedInCollaborator.permissions),
+      },
+    });
+  })
+);
+
+app.get('/api/admin/me', requireStaff(), (req, res) => {
+  return res.json({ principal: req.adminPrincipal });
 });
+
+app.get('/api/ctv/me', requireStaff(), (req, res) => {
+  if (req.adminPrincipal.role !== 'collaborator') {
+    return res.status(403).json({ error: 'Endpoint này chỉ dành cho cộng tác viên.' });
+  }
+  return res.json({ principal: req.adminPrincipal });
+});
+
+function ctvCreditCost(pkg) {
+  if (pkg.packageId === 'trial') return 0;
+  if (pkg.days === null || pkg.days === undefined) return 3;
+  if (Number(pkg.days) <= 90) return 1;
+  if (Number(pkg.days) <= 365) return 2;
+  return 3;
+}
+
+function ctvTopupUnitPrice(credits) {
+  if (credits >= 100) return 2500;
+  if (credits >= 70) return 3000;
+  if (credits >= 50) return 3500;
+  if (credits >= 30) return 4000;
+  if (credits >= 10) return 4500;
+  return 5000;
+}
+
+app.get(
+  '/api/ctv/dashboard',
+  ...requireCollaborator('ctv.overview'),
+  asyncHandler(async (req, res) => {
+    const orders = await getOrdersByCollaboratorId(req.adminPrincipal.id);
+    const activated = orders.filter((order) => order.status === 'activated');
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const recentStart = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const daily = Array.from({ length: 7 }, (_, offset) => {
+      const date = new Date(Date.now() - (6 - offset) * 24 * 60 * 60 * 1000);
+      date.setHours(0, 0, 0, 0);
+      const end = date.getTime() + 24 * 60 * 60 * 1000;
+      const dayOrders = activated.filter((order) => {
+        const time = new Date(order.activatedAt || order.createdAt).getTime();
+        return time >= date.getTime() && time < end;
+      });
+      return { date: date.toISOString().slice(0, 10), count: dayOrders.length, revenue: dayOrders.reduce((sum, order) => sum + Number(order.amount || 0), 0) };
+    });
+    const uniqueCustomers = new Set(activated.map((order) => String(order.username || '').toLowerCase()));
+    return res.json({
+      summary: {
+        creditBalance: Number(req.adminPrincipal.creditBalance || 0),
+        totalActivations: activated.length,
+        customers: uniqueCustomers.size,
+        revenue: activated.reduce((sum, order) => sum + Number(order.amount || 0), 0),
+        activationsToday: activated.filter((order) => new Date(order.activatedAt || order.createdAt).getTime() >= today.getTime()).length,
+        activations7d: activated.filter((order) => new Date(order.activatedAt || order.createdAt).getTime() >= recentStart).length,
+        failed: orders.filter((order) => order.status === 'failed' || order.status === 'paid_pending_activation').length,
+        pending: orders.filter((order) => order.status === 'pending_payment').length,
+      },
+      daily,
+    });
+  })
+);
+
+app.get(
+  '/api/ctv/packages',
+  ...requireCollaborator('ctv.activate'),
+  asyncHandler(async (req, res) => {
+    const collaborator = await findCollaboratorById(req.adminPrincipal.id);
+    const packages = (await getRetailPackages()).filter((pkg) => pkg.active).map((pkg) => ({
+      ...pkg,
+      retailPrice: Number(collaborator.priceOverrides?.[pkg.packageId] ?? pkg.price),
+      creditCost: ctvCreditCost(pkg),
+    }));
+    const recentActivations = (await getOrdersByCollaboratorId(collaborator.id)).slice(0, 10);
+    return res.json({ packages, creditBalance: Number(collaborator.creditBalance || 0), recentActivations });
+  })
+);
+
+app.post(
+  '/api/ctv/activations',
+  ...requireCollaborator('ctv.activate'),
+  orderLimiter,
+  asyncHandler(async (req, res) => {
+    const input = String(req.body?.locketInput || req.body?.username || '').trim();
+    const username = normalizeLocketUsername(input);
+    if (!/^[a-zA-Z0-9._]{2,40}$/.test(username)) {
+      return res.status(400).json({ error: 'Username hoặc link Locket chưa hợp lệ.' });
+    }
+    const packages = (await getRetailPackages()).filter((pkg) => pkg.active);
+    const pkg = packages.find((item) => item.packageId === String(req.body?.packageId || ''));
+    if (!pkg) return res.status(400).json({ error: 'Gói kích hoạt không hợp lệ.' });
+    const collaborator = await findCollaboratorById(req.adminPrincipal.id);
+    const creditCost = ctvCreditCost(pkg);
+    const retailPrice = Math.max(0, Math.round(Number(collaborator.priceOverrides?.[pkg.packageId] ?? pkg.price)));
+    const orderCode = generateOrderCode();
+    const now = new Date().toISOString();
+    const order = {
+      orderCode,
+      username,
+      rawInput: input,
+      packageId: pkg.packageId,
+      packageName: pkg.name,
+      days: pkg.days,
+      originalAmount: retailPrice,
+      amount: retailPrice,
+      costPrice: 0,
+      os: req.body?.os === 'android' ? 'android' : 'ios',
+      mitmApps: Array.isArray(req.body?.mitmApps) ? req.body.mitmApps.filter((item) => VALID_MITM_APPS.has(item)) : [],
+      contact: String(req.body?.contact || '').trim().slice(0, 120),
+      note: String(req.body?.note || '').trim().slice(0, 500),
+      status: 'paid_pending_activation',
+      payment: { method: 'ctv-credit' },
+      retryCount: 0,
+      paidAt: now,
+      collaboratorId: collaborator.id,
+      creditCost,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    let debited = false;
+    try {
+      if (creditCost > 0) {
+        await changeCollaboratorCredits({
+          collaboratorId: collaborator.id,
+          delta: -creditCost,
+          reason: `Kích hoạt ${pkg.name} cho @${username}`,
+          referenceId: `activation:${orderCode}`,
+        });
+        debited = true;
+      }
+      await createOrder(order);
+      try {
+        const activated = await processOrderActivation(order, { paid: true, source: `ctv:${collaborator.id}` });
+        return res.status(201).json({ order: activated, creditCost, creditBalance: Number(collaborator.creditBalance || 0) - creditCost });
+      } catch (error) {
+        if (debited) {
+          await changeCollaboratorCredits({
+            collaboratorId: collaborator.id,
+            delta: creditCost,
+            reason: `Hoàn lượt do kích hoạt thất bại ${orderCode}`,
+            referenceId: `activation-refund:${orderCode}`,
+          });
+        }
+        return res.status(502).json({ error: error.message || 'Kích hoạt thất bại.', order: await findOrderByCode(orderCode), creditsRefunded: debited });
+      }
+    } catch (error) {
+      if (debited) {
+        await changeCollaboratorCredits({
+          collaboratorId: collaborator.id,
+          delta: creditCost,
+          reason: `Hoàn lượt do không tạo được đơn ${orderCode}`,
+          referenceId: `activation-refund:${orderCode}`,
+        }).catch(() => {});
+      }
+      if (error?.code === 'INSUFFICIENT_CREDITS') return res.status(402).json({ error: error.message });
+      if (error?.code === 'TRIAL_ALREADY_USED' || error?.code === 'PACKAGE_DURATION_RESTRICTION') {
+        return res.status(409).json({ error: error.message });
+      }
+      throw error;
+    }
+  })
+);
+
+const ctvRetryLocks = new Set();
+
+app.post(
+  '/api/ctv/activations/:orderCode/retry',
+  ...requireCollaborator('ctv.activate'),
+  asyncHandler(async (req, res) => {
+    const order = await findOrderByCode(req.params.orderCode);
+    if (!order || order.collaboratorId !== req.adminPrincipal.id) return res.status(404).json({ error: 'Không tìm thấy đơn kích hoạt của bạn.' });
+    if (order.status === 'activated') return res.json({ order, alreadyActivated: true });
+    if (!['failed', 'paid_pending_activation'].includes(order.status)) return res.status(409).json({ error: 'Đơn chưa ở trạng thái có thể thử lại.' });
+    if (ctvRetryLocks.has(order.orderCode)) return res.status(409).json({ error: 'Đơn đang được xử lý, vui lòng đợi.' });
+    ctvRetryLocks.add(order.orderCode);
+    const creditCost = Number(order.creditCost || 0);
+    const attempt = Number(order.retryCount || 0) + 1;
+    let debited = false;
+    try {
+      if (creditCost > 0) {
+        await changeCollaboratorCredits({
+          collaboratorId: req.adminPrincipal.id,
+          delta: -creditCost,
+          reason: `Thử lại ${order.packageName} cho @${order.username}`,
+          referenceId: `activation-retry:${order.orderCode}:${attempt}`,
+        });
+        debited = true;
+      }
+      const activated = await processOrderActivation(order, { paid: true, source: `ctv-retry:${req.adminPrincipal.id}` });
+      return res.json({ order: activated, creditCost });
+    } catch (error) {
+      if (debited) {
+        await changeCollaboratorCredits({
+          collaboratorId: req.adminPrincipal.id,
+          delta: creditCost,
+          reason: `Hoàn lượt do thử lại thất bại ${order.orderCode}`,
+          referenceId: `activation-retry-refund:${order.orderCode}:${attempt}`,
+        });
+      }
+      if (error?.code === 'INSUFFICIENT_CREDITS') return res.status(402).json({ error: error.message });
+      return res.status(502).json({ error: error.message || 'Thử kích hoạt lại thất bại.', order: await findOrderByCode(order.orderCode), creditsRefunded: debited });
+    } finally {
+      ctvRetryLocks.delete(order.orderCode);
+    }
+  })
+);
+
+app.get(
+  '/api/ctv/customers',
+  ...requireCollaborator('ctv.customers'),
+  asyncHandler(async (req, res) => {
+    const orders = await getOrdersByCollaboratorId(req.adminPrincipal.id);
+    const latestByUsername = new Map();
+    for (const order of orders) {
+      const key = String(order.username || '').toLowerCase();
+      const existing = latestByUsername.get(key);
+      if (!existing || new Date(order.createdAt).getTime() > new Date(existing.createdAt).getTime()) latestByUsername.set(key, order);
+    }
+    const customers = [...latestByUsername.values()].map((order) => ({
+      username: order.username,
+      packageName: order.packageName,
+      status: order.status,
+      activatedAt: order.activatedAt,
+      expiresAt: order.expiresAt,
+      orderCode: order.orderCode,
+      os: order.os,
+      activationError: order.activationError,
+      ordersCount: orders.filter((item) => String(item.username || '').toLowerCase() === String(order.username || '').toLowerCase()).length,
+    }));
+    return res.json({ customers: customers.sort((a, b) => String(b.activatedAt || '').localeCompare(String(a.activatedAt || ''))) });
+  })
+);
+
+app.get(
+  '/api/ctv/topups',
+  ...requireCollaborator('ctv.topup'),
+  asyncHandler(async (req, res) => {
+    const collaborator = await findCollaboratorById(req.adminPrincipal.id);
+    return res.json({ creditBalance: Number(collaborator.creditBalance || 0), topups: await getCollaboratorTopups(collaborator.id) });
+  })
+);
+
+app.post(
+  '/api/ctv/topups',
+  ...requireCollaborator('ctv.topup'),
+  orderLimiter,
+  asyncHandler(async (req, res) => {
+    const credits = Number(req.body?.credits);
+    if (!Number.isInteger(credits) || credits < 1 || credits > 10000) {
+      return res.status(400).json({ error: 'Số lượt nạp phải từ 1 đến 10.000.' });
+    }
+    const unitPrice = ctvTopupUnitPrice(credits);
+    const amount = credits * unitPrice;
+    const orderCode = `CTV${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const settings = await getSettings();
+    const expireMinutes = Math.max(5, Math.min(1440, Number(settings.orderExpireMinutes || 60)));
+    const now = new Date();
+    const paymentExpiresAt = new Date(now.getTime() + expireMinutes * 60 * 1000).toISOString();
+    const qrUrl = buildVietQrUrl({ bankId: settings.bankId, bankAccount: settings.bankAccount, bankAccountName: settings.bankAccountName, amount, orderCode });
+    const topup = await createCollaboratorTopup({
+      orderCode, collaboratorId: req.adminPrincipal.id, credits, amount,
+      status: 'pending_payment', payment: { bankId: settings.bankId, bankAccount: settings.bankAccount, bankAccountName: settings.bankAccountName, qrUrl, transferContent: orderCode },
+      createdAt: now.toISOString(), updatedAt: now.toISOString(), paymentExpiresAt,
+    });
+    return res.status(201).json({ topup, unitPrice, qrUrl, expiresAt: paymentExpiresAt });
+  })
+);
+
+app.get(
+  '/api/ctv/pricing',
+  ...requireCollaborator('ctv.pricing'),
+  asyncHandler(async (req, res) => {
+    const collaborator = await findCollaboratorById(req.adminPrincipal.id);
+    const packages = (await getRetailPackages()).map((pkg) => ({ ...pkg, retailPrice: Number(collaborator.priceOverrides?.[pkg.packageId] ?? pkg.price) }));
+    return res.json({ packages });
+  })
+);
+
+app.put(
+  '/api/ctv/pricing',
+  ...requireCollaborator('ctv.pricing'),
+  asyncHandler(async (req, res) => {
+    const overrides = req.body?.priceOverrides;
+    if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) return res.status(400).json({ error: 'Bảng giá không hợp lệ.' });
+    const packages = await getRetailPackages();
+    const next = {};
+    for (const [packageId, rawPrice] of Object.entries(overrides)) {
+      if (!packages.some((pkg) => pkg.packageId === packageId)) continue;
+      const price = Number(rawPrice);
+      if (!Number.isInteger(price) || price < 0 || price > 100000000) return res.status(400).json({ error: `Giá gói ${packageId} không hợp lệ.` });
+      next[packageId] = price;
+    }
+    const collaborator = await updateCollaborator(req.adminPrincipal.id, { priceOverrides: next });
+    return res.json({ priceOverrides: collaborator.priceOverrides || {} });
+  })
+);
+
+app.get(
+  '/api/ctv/leaderboard',
+  ...requireCollaborator('ctv.leaderboard'),
+  asyncHandler(async (req, res) => {
+    const period = String(req.query.period || '30d');
+    const cutoff = period === 'all' ? 0 : Date.now() - (period === '7d' ? 7 : 30) * 24 * 60 * 60 * 1000;
+    const allOrders = await getOrders();
+    const totals = new Map();
+    for (const order of allOrders) {
+      if (!order.collaboratorId || order.status !== 'activated') continue;
+      if (new Date(order.activatedAt || order.createdAt).getTime() < cutoff) continue;
+      const current = totals.get(order.collaboratorId) || { count: 0, customers: new Set(), revenue: 0 };
+      current.count += 1;
+      current.customers.add(String(order.username || '').toLowerCase());
+      current.revenue += Number(order.amount || 0);
+      totals.set(order.collaboratorId, current);
+    }
+    const rows = [...totals.entries()].map(([id, value]) => {
+      return { id, name: id === req.adminPrincipal.id ? req.adminPrincipal.displayName : `CTV ${id.slice(-4).toUpperCase()}`, count: value.count, customers: value.customers.size, revenue: id === req.adminPrincipal.id ? value.revenue : undefined, own: id === req.adminPrincipal.id };
+    }).sort((a, b) => b.count - a.count);
+    rows.forEach((row, index) => { row.rank = index + 1; });
+    return res.json({ leaderboard: rows, own: rows.find((row) => row.own) || null, period });
+  })
+);
+
+app.get(
+  '/api/ctv/customization',
+  ...requireCollaborator('ctv.customize'),
+  asyncHandler(async (req, res) => {
+    const collaborator = await findCollaboratorById(req.adminPrincipal.id);
+    return res.json({ customization: collaborator.customization || {} });
+  })
+);
+
+app.put(
+  '/api/ctv/customization',
+  ...requireCollaborator('ctv.customize'),
+  asyncHandler(async (req, res) => {
+    const source = req.body?.customization;
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return res.status(400).json({ error: 'Cấu hình không hợp lệ.' });
+    let widgetUrl = '';
+    if (source.widgetUrl) {
+      try {
+        const parsedUrl = new URL(String(source.widgetUrl).trim());
+        if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('scheme');
+        widgetUrl = parsedUrl.toString().slice(0, 1000);
+      } catch {
+        return res.status(400).json({ error: 'Liên kết widget phải là URL HTTP hoặc HTTPS hợp lệ.' });
+      }
+    }
+    const customization = {
+      caption: String(source.caption || '').trim().slice(0, 300),
+      widgetTitle: String(source.widgetTitle || '').trim().slice(0, 100),
+      widgetUrl,
+      widgetPlacement: ['top', 'bottom', 'left', 'right'].includes(source.widgetPlacement) ? source.widgetPlacement : 'bottom',
+      filterSort: ['newest', 'popular', 'name'].includes(source.filterSort) ? source.filterSort : 'newest',
+      stickerNotes: String(source.stickerNotes || '').trim().slice(0, 500),
+      photoboothNotes: String(source.photoboothNotes || '').trim().slice(0, 500),
+      notificationText: String(source.notificationText || '').trim().slice(0, 300),
+    };
+    const collaborator = await updateCollaborator(req.adminPrincipal.id, { customization });
+    return res.json({ customization: collaborator.customization });
+  })
+);
+
+app.get(
+  '/api/ctv/account',
+  ...requireCollaborator('ctv.account'),
+  asyncHandler(async (req, res) => {
+    const collaborator = await findCollaboratorById(req.adminPrincipal.id);
+    return res.json({ account: publicCollaborator(collaborator) });
+  })
+);
+
+app.get(
+  '/api/admin/collaborators',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const collaborators = (await getCollaborators()).map(publicCollaborator);
+    return res.json({ collaborators });
+  })
+);
+
+app.post(
+  '/api/admin/collaborators',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const displayName = String(req.body?.displayName || '').trim();
+    const permissions = req.body?.permissions;
+    if (!displayName || displayName.length > 80) {
+      return res.status(400).json({ error: 'Tên hiển thị bắt buộc và tối đa 80 ký tự.' });
+    }
+    if (
+      !Array.isArray(permissions) ||
+      permissions.length === 0 ||
+      permissions.some((permission) => !COLLABORATOR_PERMISSIONS.has(permission))
+    ) {
+      return res.status(400).json({ error: 'Chọn ít nhất một quyền hợp lệ cho cộng tác viên.' });
+    }
+
+    try {
+      const id = `ctv_${crypto.randomBytes(8).toString('hex')}`;
+      const accessCode = createCollaboratorAccessCode();
+      const collaborator = await createCollaborator({
+        id,
+        username: id,
+        displayName,
+        accessCodeHash: hashPassword(accessCode),
+        permissions: [...new Set(permissions)],
+        active: true,
+        createdAt: new Date().toISOString(),
+      });
+      return res.status(201).json({ collaborator: publicCollaborator(collaborator), accessCode });
+    } catch (err) {
+      throw err;
+    }
+  })
+);
+
+app.patch(
+  '/api/admin/collaborators/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const existing = await findCollaboratorById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy tài khoản cộng tác viên.' });
+    }
+
+    const patch = {};
+    if (req.body?.displayName !== undefined) {
+      const displayName = String(req.body.displayName || '').trim();
+      if (!displayName || displayName.length > 80) {
+        return res.status(400).json({ error: 'Tên hiển thị bắt buộc và tối đa 80 ký tự.' });
+      }
+      patch.displayName = displayName;
+    }
+    if (req.body?.permissions !== undefined) {
+      const permissions = req.body.permissions;
+      if (
+        !Array.isArray(permissions) ||
+        permissions.some((permission) => !COLLABORATOR_PERMISSIONS.has(permission))
+      ) {
+        return res.status(400).json({ error: 'Danh sách quyền cộng tác viên không hợp lệ.' });
+      }
+      patch.permissions = [...new Set(permissions)];
+    }
+    if (req.body?.active !== undefined) {
+      if (typeof req.body.active !== 'boolean') {
+        return res.status(400).json({ error: 'Trạng thái tài khoản không hợp lệ.' });
+      }
+      patch.active = req.body.active;
+    }
+    if (Object.keys(patch).length === 0) {
+      return res.status(400).json({ error: 'Không có thay đổi để lưu.' });
+    }
+
+    const collaborator = await updateCollaborator(existing.id, patch);
+    return res.json({ collaborator: publicCollaborator(collaborator) });
+  })
+);
+
+app.post(
+  '/api/admin/collaborators/:id/access-code',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const existing = await findCollaboratorById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy tài khoản cộng tác viên.' });
+    }
+    const accessCode = createCollaboratorAccessCode();
+    const collaborator = await updateCollaborator(existing.id, {
+      accessCodeHash: hashPassword(accessCode),
+    });
+    return res.json({ collaborator: publicCollaborator(collaborator), accessCode });
+  })
+);
 
 function filterOrdersList(allOrders, { statusFilter = '', q = '', from = '', to = '' }) {
   let orders = allOrders;
@@ -1176,9 +1696,19 @@ function filterOrdersList(allOrders, { statusFilter = '', q = '', from = '', to 
   return orders;
 }
 
+function scopeStaffOrders(principal, orders) {
+  return principal?.role === 'collaborator'
+    ? orders.filter((order) => order.collaboratorId === principal.id)
+    : orders;
+}
+
+function staffCanManageOrder(principal, order) {
+  return principal?.role === 'admin';
+}
+
 app.get(
   '/api/admin/orders',
-  requireAdmin,
+  requireStaff('orders.read'),
   asyncHandler(async (req, res) => {
     await expireStaleOrders();
     const statusFilter = String(req.query.status || '').trim();
@@ -1186,7 +1716,7 @@ app.get(
     const from = String(req.query.from || '').trim();
     const to = String(req.query.to || '').trim();
 
-    const allOrders = await getOrders();
+    const allOrders = scopeStaffOrders(req.adminPrincipal, await getOrders());
     const orders = filterOrdersList(allOrders, { statusFilter, q, from, to });
 
     const now = new Date();
@@ -1230,15 +1760,35 @@ app.get(
       revenue30d,
     };
 
-    return res.json({ orders, summary });
+    const canSeeFinancials = hasStaffPermission(req.adminPrincipal, 'orders.finance');
+    const ordersWithoutPaymentDetails =
+      req.adminPrincipal.role === 'admin'
+        ? orders
+        : orders.map(({ payment, ...order }) => order);
+    if (!canSeeFinancials) {
+      const safeOrders = ordersWithoutPaymentDetails.map(
+        ({ originalAmount, discountAmount, amount, costPrice, ...order }) => order
+      );
+      const safeSummary = {
+        total: summary.total,
+        pending_payment: summary.pending_payment,
+        paid_pending_activation: summary.paid_pending_activation,
+        activated: summary.activated,
+        failed: summary.failed,
+        cancelled: summary.cancelled,
+        expired: summary.expired,
+      };
+      return res.json({ orders: safeOrders, summary: safeSummary });
+    }
+    return res.json({ orders: ordersWithoutPaymentDetails, summary });
   })
 );
 
 app.get(
   '/api/admin/orders/export',
-  requireAdmin,
+  requireStaff('orders.export'),
   asyncHandler(async (req, res) => {
-    const allOrders = await getOrders();
+    const allOrders = scopeStaffOrders(req.adminPrincipal, await getOrders());
     const orders = filterOrdersList(allOrders, {
       statusFilter: String(req.query.status || '').trim(),
       q: String(req.query.q || '').trim(),
@@ -1304,12 +1854,13 @@ app.get(
 
 app.post(
   '/api/admin/orders/:orderCode/approve',
-  requireAdmin,
+  requireStaff('orders.manage'),
   asyncHandler(async (req, res) => {
     const order = await findOrderByCode(req.params.orderCode);
     if (!order) {
       return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
     }
+    if (!staffCanManageOrder(req.adminPrincipal, order)) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
     if (order.status === 'activated') {
       return res.json({ order, alreadyActivated: true });
     }
@@ -1332,12 +1883,13 @@ app.post(
 
 app.post(
   '/api/admin/orders/:orderCode/retry',
-  requireAdmin,
+  requireStaff('orders.manage'),
   asyncHandler(async (req, res) => {
     const order = await findOrderByCode(req.params.orderCode);
     if (!order) {
       return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
     }
+    if (!staffCanManageOrder(req.adminPrincipal, order)) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
     if (order.status === 'activated') {
       return res.json({ order, alreadyActivated: true });
     }
@@ -1358,12 +1910,13 @@ app.post(
 
 app.post(
   '/api/admin/orders/:orderCode/reject',
-  requireAdmin,
+  requireStaff('orders.manage'),
   asyncHandler(async (req, res) => {
     const order = await findOrderByCode(req.params.orderCode);
     if (!order) {
       return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
     }
+    if (!staffCanManageOrder(req.adminPrincipal, order)) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
     if (order.status === 'activated') {
       return res.status(400).json({ error: 'Đơn đã kích hoạt, không thể hủy.' });
     }
@@ -1378,7 +1931,7 @@ app.post(
 
 app.get(
   '/api/admin/packages',
-  requireAdmin,
+  requireStaff('packages.read'),
   asyncHandler(async (_req, res) => {
     res.json({ packages: await getRetailPackages() });
   })
@@ -1386,7 +1939,7 @@ app.get(
 
 app.put(
   '/api/admin/packages/:packageId',
-  requireAdmin,
+  requireStaff('packages.manage'),
   asyncHandler(async (req, res) => {
     const { packageId } = req.params;
     const packages = await getRetailPackages();
@@ -1414,7 +1967,7 @@ app.put(
 // Admin Coupons CRUD
 app.get(
   '/api/admin/coupons',
-  requireAdmin,
+  requireStaff('coupons.read'),
   asyncHandler(async (_req, res) => {
     res.json({ coupons: await getCoupons() });
   })
@@ -1422,7 +1975,7 @@ app.get(
 
 app.post(
   '/api/admin/coupons',
-  requireAdmin,
+  requireStaff('coupons.manage'),
   asyncHandler(async (req, res) => {
     const code = String(req.body?.code || '')
       .trim()
@@ -1438,7 +1991,7 @@ app.post(
 
 app.put(
   '/api/admin/coupons/:code',
-  requireAdmin,
+  requireStaff('coupons.manage'),
   asyncHandler(async (req, res) => {
     const existing = await findCouponByCode(req.params.code);
     if (!existing) {
@@ -1451,7 +2004,7 @@ app.put(
 
 app.delete(
   '/api/admin/coupons/:code',
-  requireAdmin,
+  requireStaff('coupons.manage'),
   asyncHandler(async (req, res) => {
     const deleted = await deleteCoupon(req.params.code);
     if (!deleted) {
@@ -1464,7 +2017,7 @@ app.delete(
 // Admin Webhook Logs
 app.get(
   '/api/admin/webhook-logs',
-  requireAdmin,
+  requireStaff('webhooks.read'),
   asyncHandler(async (req, res) => {
     const logs = await getWebhookLogs({
       limit: req.query.limit || 100,
@@ -1495,9 +2048,6 @@ app.put(
       supportZalo,
       googleClientId,
       webhookSecret,
-      payosClientId,
-      payosApiKey,
-      payosChecksumKey,
       discordWebhookUrl,
       orderExpireMinutes,
       warrantyNote,
@@ -1512,9 +2062,6 @@ app.put(
       ...(supportZalo !== undefined ? { supportZalo: String(supportZalo).trim() } : {}),
       ...(googleClientId !== undefined ? { googleClientId: String(googleClientId).trim() } : {}),
       ...(webhookSecret !== undefined ? { webhookSecret: String(webhookSecret).trim() } : {}),
-      ...(payosClientId !== undefined ? { payosClientId: String(payosClientId).trim() } : {}),
-      ...(payosApiKey !== undefined ? { payosApiKey: String(payosApiKey).trim() } : {}),
-      ...(payosChecksumKey !== undefined ? { payosChecksumKey: String(payosChecksumKey).trim() } : {}),
       ...(discordWebhookUrl !== undefined
         ? { discordWebhookUrl: String(discordWebhookUrl).trim() }
         : {}),
@@ -1550,95 +2097,6 @@ app.post(
 );
 
 // ---------- Payment Webhooks ----------
-
-app.post(
-  '/api/webhook/payos',
-  asyncHandler(async (req, res) => {
-    const settings = await getSettings();
-    const checksumKey = settings.payosChecksumKey || config.payos.checksumKey || '';
-
-    if (checksumKey && !verifyPayosWebhookSignature(req.body, checksumKey)) {
-      await addWebhookLog({
-        provider: 'payos',
-        status: 'rejected',
-        message: 'Invalid PayOS webhook signature',
-        payload: summarizePayload(req.body),
-      });
-      return res.status(401).json({ error: 'Invalid PayOS webhook signature' });
-    }
-
-    const data = req.body?.data;
-    if (!data || (req.body?.code !== '00' && req.body?.success !== true)) {
-      await addWebhookLog({
-        provider: 'payos',
-        status: 'ignored',
-        message: 'Non-success PayOS webhook event',
-        payload: summarizePayload(req.body),
-      });
-      return res.json({ ok: true, ignored: true });
-    }
-
-    const numericCode = Number(data.orderCode);
-    const amount = Number(data.amount || 0);
-    const desc = String(data.description || '').toUpperCase();
-    const match = desc.match(/\bLG[A-F0-9]{6}\b/);
-
-    const order =
-      (await findOrderByPayosCode(numericCode)) ||
-      (match ? await findOrderByCode(match[0]) : null);
-
-    if (!order || order.status === 'activated') {
-      await addWebhookLog({
-        provider: 'payos',
-        orderCode: order?.orderCode || match?.[0] || null,
-        amount,
-        status: 'ignored',
-        message: order ? 'Order already activated' : 'Order not found',
-        payload: summarizePayload(req.body),
-      });
-      return res.json({ ok: true, ignored: true });
-    }
-
-    if (amount < order.amount) {
-      await addWebhookLog({
-        provider: 'payos',
-        orderCode: order.orderCode,
-        amount,
-        status: 'ignored',
-        message: `Insufficient amount (${amount} < ${order.amount})`,
-        payload: summarizePayload(req.body),
-      });
-      return res.json({ ok: true, ignored: true, reason: 'Insufficient amount' });
-    }
-
-    try {
-      const updated = await processOrderActivation(order, {
-        adminNote: 'Auto-approved via PayOS webhook',
-        paid: true,
-        source: 'payos',
-      });
-      await addWebhookLog({
-        provider: 'payos',
-        orderCode: updated.orderCode,
-        amount,
-        status: 'activated',
-        message: 'Activated successfully via PayOS',
-        payload: summarizePayload(req.body),
-      });
-      return res.json({ ok: true, orderCode: updated.orderCode, activated: true });
-    } catch (err) {
-      await addWebhookLog({
-        provider: 'payos',
-        orderCode: order.orderCode,
-        amount,
-        status: 'paid_retry',
-        message: `Paid via PayOS, activation failed: ${err.message}`,
-        payload: summarizePayload(req.body),
-      });
-      return res.status(502).json({ ok: false, error: err.message, paidPendingRetry: true });
-    }
-  })
-);
 
 function parseAmountFromBankText(rawText) {
   const text = String(rawText || '');
@@ -1721,16 +2179,31 @@ app.post(
       }
 
       const amount = Number(tx.transferAmount ?? tx.amount ?? 0) || parseAmountFromBankText(rawText);
-      const match = upperText.match(/\bLG[A-F0-9]{6}\b/);
+      const match = upperText.match(/\b(?:LG[A-F0-9]{6}|CTV[A-F0-9]{6})\b/);
       if (!match) {
         await addWebhookLog({
           provider,
           amount,
           status: 'ignored',
-          message: 'No LGxxxxxx order code found in transfer content',
+          message: 'No LGxxxxxx or CTVxxxxxx order code found in transfer content',
           payload: summarizePayload(tx),
         });
         results.push({ ignored: true, reason: 'No order code found' });
+        continue;
+      }
+
+      const collaboratorTopup = match[0].startsWith('CTV') ? await findCollaboratorTopupByCode(match[0]) : null;
+      if (collaboratorTopup) {
+        const completed = await completeCollaboratorTopup(collaboratorTopup.orderCode, amount, provider);
+        await addWebhookLog({
+          provider,
+          orderCode: collaboratorTopup.orderCode,
+          amount,
+          status: completed.ok ? (completed.duplicate ? 'duplicate' : 'credited') : 'ignored',
+          message: completed.ok ? `Đã cộng ${collaboratorTopup.credits} lượt cho CTV.` : completed.reason,
+          payload: summarizePayload(tx),
+        });
+        results.push({ orderCode: collaboratorTopup.orderCode, credited: completed.ok, duplicate: Boolean(completed.duplicate) });
         continue;
       }
 

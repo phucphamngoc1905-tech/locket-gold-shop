@@ -273,7 +273,7 @@ export default function Storefront({
     setCouponError('');
   }, [selectedId]);
 
-  // Tự động mở đơn hàng khi quay về từ PayOS (?order=LGxxxxxx)
+  // Tự động mở lại đơn hàng khi quay về từ bước thanh toán (?order=LGxxxxxx)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const codeFromUrl = params.get('order');
@@ -756,7 +756,7 @@ export default function Storefront({
             <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Đăng nhập & Chọn gói</h3>
             <div className="step-mini">
               <div className="mono" style={{ color: 'var(--gold-strong)', fontWeight: 600 }}>
-                Google / Email / SĐT OTP
+                Google / Email hoặc SĐT & mật khẩu
               </div>
               <div style={{ color: 'var(--muted)', marginTop: 4 }}>
                 Đảm bảo lưu lịch sử đơn hàng & bảo hành
@@ -900,14 +900,6 @@ export default function Storefront({
                       onClick={() => onRequireAuth?.('login')}
                     >
                       Đăng nhập / Đăng nhập Google
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ width: '100%', padding: '12px 16px' }}
-                      onClick={() => onRequireAuth?.('phone')}
-                    >
-                      Xác thực bằng Số điện thoại (OTP)
                     </button>
                     <button
                       type="button"
@@ -1252,17 +1244,6 @@ export default function Storefront({
                         <div style={{ fontSize: 13, fontWeight: 700 }}>
                           Quét mã VietQR — Tự động điền đúng mã CK {order.orderCode}
                         </div>
-                        {order.payment?.checkoutUrl && (
-                          <a
-                            href={order.payment.checkoutUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="btn btn-gold"
-                            style={{ marginTop: 10 }}
-                          >
-                            Mở trang thanh toán PayOS <ExternalLink size={14} />
-                          </a>
-                        )}
                       </div>
                     ) : (
                       <div className="alert alert-success">
@@ -1516,6 +1497,24 @@ export default function Storefront({
             Locket Gold chuẩn DNS riêng cho iOS & Android
           </div>
           <div className="footer-links">
+            <a
+              className="link-btn"
+              href="https://www.facebook.com/phuc.phamngoc.1905/"
+              target="_blank"
+              rel="noreferrer"
+              style={{ textDecoration: 'none' }}
+            >
+              Facebook
+            </a>
+            <a
+              className="link-btn"
+              href="https://zalo.me/0338840890"
+              target="_blank"
+              rel="noreferrer"
+              style={{ textDecoration: 'none' }}
+            >
+              Zalo: 0338840890
+            </a>
             <button type="button" className="link-btn" onClick={() => setShowPolicy(true)}>
               Điều khoản & Bảo hành
             </button>

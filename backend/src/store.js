@@ -11,8 +11,11 @@ const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const PACKAGES_FILE = path.join(DATA_DIR, 'packages.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const COLLABORATORS_FILE = path.join(DATA_DIR, 'collaborators.json');
 const COUPONS_FILE = path.join(DATA_DIR, 'coupons.json');
 const WEBHOOK_LOGS_FILE = path.join(DATA_DIR, 'webhook_logs.json');
+const COLLABORATOR_TOPUPS_FILE = path.join(DATA_DIR, 'collaborator_topups.json');
+const COLLABORATOR_LEDGER_FILE = path.join(DATA_DIR, 'collaborator_credit_ledger.json');
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -50,9 +53,6 @@ function defaultSettingsObj() {
     supportZalo: '',
     googleClientId: config.googleClientId,
     webhookSecret: config.webhookSecret,
-    payosClientId: config.payos.clientId,
-    payosApiKey: config.payos.apiKey,
-    payosChecksumKey: config.payos.checksumKey,
     discordWebhookUrl: config.discordWebhookUrl || '',
     orderExpireMinutes: 60,
     warrantyNote: 'Bảo hành đầy đủ theo thời hạn gói. Hỗ trợ tải lại hồ sơ miễn phí khi đổi máy.',
@@ -69,10 +69,6 @@ function mapOrderRow(row) {
   if (!row) return null;
   return {
     orderCode: row.order_code,
-    payosOrderCode:
-      row.payos_order_code !== null && row.payos_order_code !== undefined
-        ? Number(row.payos_order_code)
-        : null,
     userId: row.user_id || null,
     username: row.username,
     rawInput: row.raw_input || '',
@@ -99,6 +95,8 @@ function mapOrderRow(row) {
     activatedAt: toIso(row.activated_at),
     expiresAt: toIso(row.expires_at),
     paymentExpiresAt: toIso(row.payment_expires_at),
+    collaboratorId: row.collaborator_id || null,
+    creditCost: Number(row.credit_cost || 0),
   };
 }
 
@@ -126,9 +124,43 @@ function mapUserRow(row) {
     provider: row.provider || 'local',
     firebaseUid: row.firebase_uid || '',
     googleSub: row.google_sub || '',
-    phoneVerified: Boolean(row.phone_verified),
     passwordHash: row.password_hash || '',
     createdAt: toIso(row.created_at),
+  };
+}
+
+function mapCollaboratorRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name,
+    accessCodeHash: row.access_code_hash || '',
+    permissions: Array.isArray(row.permissions) ? row.permissions : [],
+    creditBalance: Number(row.credit_balance || 0),
+    priceOverrides: row.price_overrides && typeof row.price_overrides === 'object' ? row.price_overrides : {},
+    customization: row.customization && typeof row.customization === 'object' ? row.customization : {},
+    active: Boolean(row.active),
+    authVersion: Number(row.auth_version || 1),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+    lastLoginAt: toIso(row.last_login_at),
+  };
+}
+
+function mapCollaboratorTopupRow(row) {
+  if (!row) return null;
+  return {
+    orderCode: row.order_code,
+    collaboratorId: row.collaborator_id,
+    credits: Number(row.credits || 0),
+    amount: Number(row.amount || 0),
+    status: row.status,
+    payment: row.payment || {},
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+    paidAt: toIso(row.paid_at),
+    paymentExpiresAt: toIso(row.payment_expires_at),
   };
 }
 
@@ -219,6 +251,18 @@ export async function getOrdersByUserId(userId) {
   return readJson(ORDERS_FILE, []).filter((o) => o.userId === userId);
 }
 
+export async function getOrdersByCollaboratorId(collaboratorId) {
+  if (!collaboratorId) return [];
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      'SELECT * FROM orders WHERE collaborator_id = $1 ORDER BY created_at DESC',
+      [collaboratorId]
+    );
+    return rows.map(mapOrderRow);
+  }
+  return readJson(ORDERS_FILE, []).filter((order) => order.collaboratorId === collaboratorId);
+}
+
 export async function findOrderByCode(orderCode) {
   const normalized = String(orderCode || '').trim().toUpperCase();
   if (!normalized) return null;
@@ -231,21 +275,187 @@ export async function findOrderByCode(orderCode) {
   return readJson(ORDERS_FILE, []).find((o) => o.orderCode === normalized) || null;
 }
 
-export async function findOrderByPayosCode(payosOrderCode) {
-  const num = Number(payosOrderCode);
-  if (!Number.isFinite(num) || num <= 0) return null;
+export async function createCollaboratorTopup(topup) {
+  const normalized = {
+    ...topup,
+    status: topup.status || 'pending_payment',
+    payment: topup.payment || {},
+    createdAt: topup.createdAt || new Date().toISOString(),
+    updatedAt: topup.updatedAt || new Date().toISOString(),
+  };
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query(
-      'SELECT * FROM orders WHERE payos_order_code = $1 LIMIT 1',
-      [num]
+      `INSERT INTO collaborator_topups
+       (order_code, collaborator_id, credits, amount, status, payment, created_at, updated_at, payment_expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9) RETURNING *`,
+      [normalized.orderCode, normalized.collaboratorId, normalized.credits,
+        normalized.amount, normalized.status, JSON.stringify(normalized.payment), normalized.createdAt,
+        normalized.updatedAt, normalized.paymentExpiresAt ?? null]
     );
-    return mapOrderRow(rows[0]);
+    return mapCollaboratorTopupRow(rows[0]);
   }
-  return (
-    readJson(ORDERS_FILE, []).find(
-      (o) => o.payosOrderCode && Number(o.payosOrderCode) === num
-    ) || null
-  );
+  const topups = readJson(COLLABORATOR_TOPUPS_FILE, []);
+  topups.unshift(normalized);
+  writeJson(COLLABORATOR_TOPUPS_FILE, topups);
+  return normalized;
+}
+
+export async function findCollaboratorTopupByCode(orderCode) {
+  const normalized = String(orderCode || '').trim().toUpperCase();
+  if (!normalized) return null;
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query('SELECT * FROM collaborator_topups WHERE order_code = $1 LIMIT 1', [normalized]);
+    return mapCollaboratorTopupRow(rows[0]);
+  }
+  return readJson(COLLABORATOR_TOPUPS_FILE, []).find((item) => item.orderCode === normalized) || null;
+}
+
+export async function updateCollaboratorTopup(orderCode, patch) {
+  const normalized = String(orderCode || '').trim().toUpperCase();
+  if (isDatabaseConfigured()) {
+    const fields = [];
+    const values = [];
+    const allowed = {
+      payment: ['payment', (value) => JSON.stringify(value || {}), '::jsonb'],
+      status: ['status', (value) => String(value)],
+      paidAt: ['paid_at', (value) => value ?? null],
+      paymentExpiresAt: ['payment_expires_at', (value) => value ?? null],
+    };
+    for (const [key, [column, transform, cast = '']] of Object.entries(allowed)) {
+      if (Object.prototype.hasOwnProperty.call(patch, key)) {
+        values.push(transform(patch[key]));
+        fields.push(`${column} = $${values.length}${cast}`);
+      }
+    }
+    if (!fields.length) return findCollaboratorTopupByCode(normalized);
+    values.push(normalized);
+    const { rows } = await getPool().query(
+      `UPDATE collaborator_topups SET ${fields.join(', ')}, updated_at = NOW() WHERE order_code = $${values.length} RETURNING *`,
+      values
+    );
+    return mapCollaboratorTopupRow(rows[0]);
+  }
+  const topups = readJson(COLLABORATOR_TOPUPS_FILE, []);
+  const idx = topups.findIndex((item) => item.orderCode === normalized);
+  if (idx < 0) return null;
+  topups[idx] = { ...topups[idx], ...patch, updatedAt: new Date().toISOString() };
+  writeJson(COLLABORATOR_TOPUPS_FILE, topups);
+  return topups[idx];
+}
+
+export async function getCollaboratorTopups(collaboratorId) {
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      'SELECT * FROM collaborator_topups WHERE collaborator_id = $1 ORDER BY created_at DESC', [collaboratorId]
+    );
+    return rows.map(mapCollaboratorTopupRow);
+  }
+  return readJson(COLLABORATOR_TOPUPS_FILE, []).filter((item) => item.collaboratorId === collaboratorId);
+}
+
+export async function changeCollaboratorCredits({ collaboratorId, delta, reason, referenceId }) {
+  const change = Math.trunc(Number(delta));
+  if (!collaboratorId || !Number.isFinite(change) || change === 0 || !referenceId) {
+    throw new Error('Giao dịch lượt CTV không hợp lệ.');
+  }
+  if (isDatabaseConfigured()) {
+    const client = await getPool().connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: collaboratorRows } = await client.query(
+        'SELECT credit_balance FROM admin_collaborators WHERE id = $1 FOR UPDATE', [collaboratorId]
+      );
+      if (!collaboratorRows[0]) throw new Error('Không tìm thấy tài khoản CTV.');
+      const currentBalance = Number(collaboratorRows[0].credit_balance || 0);
+      const { rows: ledgerRows } = await client.query(
+        `INSERT INTO collaborator_credit_ledger (id, collaborator_id, delta, reason, reference_id)
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (reference_id) DO NOTHING RETURNING id`,
+        [`led_${crypto.randomBytes(8).toString('hex')}`, collaboratorId, change, String(reason || ''), referenceId]
+      );
+      if (!ledgerRows.length) {
+        await client.query('ROLLBACK');
+        return { duplicate: true, balance: currentBalance };
+      }
+      const nextBalance = currentBalance + change;
+      if (nextBalance < 0) {
+        await client.query('ROLLBACK');
+        const error = new Error('Số lượt CTV không đủ để kích hoạt gói này.');
+        error.code = 'INSUFFICIENT_CREDITS';
+        throw error;
+      }
+      await client.query('UPDATE admin_collaborators SET credit_balance = $2 WHERE id = $1', [collaboratorId, nextBalance]);
+      await client.query('COMMIT');
+      return { duplicate: false, balance: nextBalance };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  const ledger = readJson(COLLABORATOR_LEDGER_FILE, []);
+  if (ledger.some((entry) => entry.referenceId === referenceId)) {
+    const existing = readJson(COLLABORATORS_FILE, []).find((item) => item.id === collaboratorId);
+    return { duplicate: true, balance: Number(existing?.creditBalance || 0) };
+  }
+  const collaborators = readJson(COLLABORATORS_FILE, []);
+  const idx = collaborators.findIndex((item) => item.id === collaboratorId);
+  if (idx < 0) throw new Error('Không tìm thấy tài khoản CTV.');
+  const nextBalance = Number(collaborators[idx].creditBalance || 0) + change;
+  if (nextBalance < 0) {
+    const error = new Error('Số lượt CTV không đủ để kích hoạt gói này.');
+    error.code = 'INSUFFICIENT_CREDITS';
+    throw error;
+  }
+  collaborators[idx] = { ...collaborators[idx], creditBalance: nextBalance, updatedAt: new Date().toISOString() };
+  ledger.unshift({ id: `led_${crypto.randomBytes(8).toString('hex')}`, collaboratorId, delta: change, reason, referenceId, createdAt: new Date().toISOString() });
+  writeJson(COLLABORATORS_FILE, collaborators);
+  writeJson(COLLABORATOR_LEDGER_FILE, ledger);
+  return { duplicate: false, balance: nextBalance };
+}
+
+export async function completeCollaboratorTopup(orderCode, amount, provider = 'payment') {
+  const normalized = String(orderCode || '').trim().toUpperCase();
+  if (isDatabaseConfigured()) {
+    const client = await getPool().connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query('SELECT * FROM collaborator_topups WHERE order_code = $1 FOR UPDATE', [normalized]);
+      const row = rows[0];
+      if (!row || Number(amount) < Number(row.amount)) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: row ? 'Insufficient amount' : 'Topup not found', topup: row ? mapCollaboratorTopupRow(row) : null };
+      }
+      if (row.status === 'paid') {
+        await client.query('ROLLBACK');
+        return { ok: true, duplicate: true, topup: mapCollaboratorTopupRow(row) };
+      }
+      const { rows: ledgerRows } = await client.query(
+        `INSERT INTO collaborator_credit_ledger (id, collaborator_id, delta, reason, reference_id)
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (reference_id) DO NOTHING RETURNING id`,
+        [`led_${crypto.randomBytes(8).toString('hex')}`, row.collaborator_id, Number(row.credits), `Nạp lượt qua ${provider}`, `topup:${normalized}`]
+      );
+      if (ledgerRows.length) {
+        await client.query('UPDATE admin_collaborators SET credit_balance = credit_balance + $2 WHERE id = $1', [row.collaborator_id, Number(row.credits)]);
+      }
+      const { rows: updatedRows } = await client.query(
+        `UPDATE collaborator_topups SET status = 'paid', paid_at = NOW(), updated_at = NOW() WHERE order_code = $1 RETURNING *`, [normalized]
+      );
+      await client.query('COMMIT');
+      return { ok: true, duplicate: !ledgerRows.length, topup: mapCollaboratorTopupRow(updatedRows[0]) };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  const topup = await findCollaboratorTopupByCode(normalized);
+  if (!topup || Number(amount) < Number(topup.amount)) return { ok: false, reason: topup ? 'Insufficient amount' : 'Topup not found', topup };
+  if (topup.status === 'paid') return { ok: true, duplicate: true, topup };
+  await changeCollaboratorCredits({ collaboratorId: topup.collaboratorId, delta: topup.credits, reason: `Nạp lượt qua ${provider}`, referenceId: `topup:${normalized}` });
+  const updated = await updateCollaboratorTopup(normalized, { status: 'paid', paidAt: new Date().toISOString() });
+  return { ok: true, duplicate: false, topup: updated };
 }
 
 export async function hasUsedFreeTrial({ username }) {
@@ -392,21 +602,20 @@ export async function createOrder(order) {
 
       const { rows } = await client.query(
         `INSERT INTO orders (
-          order_code, payos_order_code, user_id, username, raw_input, package_id, package_name,
+          order_code, user_id, username, raw_input, package_id, package_name,
           days, original_amount, coupon_code, discount_amount, amount, cost_price,
           os, mitm_apps, contact, note, status, payment,
-          activation_result, activation_error, retry_count,
+          activation_result, activation_error, retry_count, collaborator_id, credit_cost,
           created_at, updated_at, paid_at, activated_at, expires_at, payment_expires_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, $10, $11, $12, $13,
-          $14, $15::jsonb, $16, $17, $18, $19::jsonb,
-          $20::jsonb, $21, $22,
-          $23, $24, $25, $26, $27, $28
+          $1, $2, $3, $4, $5, $6,
+          $7, $8, $9, $10, $11, $12,
+          $13, $14::jsonb, $15, $16, $17, $18::jsonb,
+          $19::jsonb, $20, $21, $22, $23,
+          $24, $25, $26, $27, $28, $29
         ) RETURNING *`,
         [
           order.orderCode,
-          order.payosOrderCode ?? null,
           order.userId ?? null,
           order.username,
           order.rawInput || '',
@@ -429,6 +638,8 @@ export async function createOrder(order) {
             : null,
           order.activationError ?? null,
           Number(order.retryCount || 0),
+          order.collaboratorId || null,
+          Number(order.creditCost || 0),
           order.createdAt || new Date().toISOString(),
           order.updatedAt || new Date().toISOString(),
           order.paidAt ?? null,
@@ -590,11 +801,14 @@ export async function saveRetailPackages(packages) {
 
 export async function getSettings() {
   const defaults = defaultSettingsObj();
+  let settings;
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query("SELECT value FROM settings WHERE key = 'shop' LIMIT 1");
-    return { ...defaults, ...(rows[0]?.value || {}) };
+    settings = { ...defaults, ...(rows[0]?.value || {}) };
+  } else {
+    settings = { ...defaults, ...readJson(SETTINGS_FILE, defaults) };
   }
-  return { ...defaults, ...readJson(SETTINGS_FILE, defaults) };
+  return Object.fromEntries(Object.keys(defaults).map((key) => [key, settings[key]]));
 }
 
 export async function saveSettings(patch) {
@@ -646,8 +860,8 @@ export async function findUserById(id) {
 export async function createUser(user) {
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query(
-      `INSERT INTO users (id, name, identifier, provider, firebase_uid, google_sub, phone_verified, password_hash, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO users (id, name, identifier, provider, firebase_uid, google_sub, password_hash, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
       [
         user.id,
@@ -656,7 +870,6 @@ export async function createUser(user) {
         user.provider || 'local',
         user.firebaseUid || null,
         user.googleSub || null,
-        Boolean(user.phoneVerified),
         user.passwordHash || '',
         user.createdAt || new Date().toISOString(),
       ]
@@ -668,6 +881,139 @@ export async function createUser(user) {
   users.push(user);
   writeJson(USERS_FILE, users);
   return user;
+}
+
+export async function getCollaborators() {
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      'SELECT * FROM admin_collaborators ORDER BY created_at DESC'
+    );
+    return rows.map(mapCollaboratorRow);
+  }
+  return readJson(COLLABORATORS_FILE, []);
+}
+
+export async function findCollaboratorById(id) {
+  if (!id) return null;
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      'SELECT * FROM admin_collaborators WHERE id = $1 LIMIT 1',
+      [id]
+    );
+    return mapCollaboratorRow(rows[0]);
+  }
+  return readJson(COLLABORATORS_FILE, []).find((item) => item.id === id) || null;
+}
+
+export async function createCollaborator(collaborator) {
+  const normalized = {
+    ...collaborator,
+    username: String(collaborator.username || collaborator.id || '').trim().toLowerCase(),
+    permissions: Array.isArray(collaborator.permissions) ? collaborator.permissions : [],
+    creditBalance: Number(collaborator.creditBalance || 0),
+    priceOverrides: collaborator.priceOverrides || {},
+    customization: collaborator.customization || {},
+    active: collaborator.active !== false,
+    authVersion: 1,
+  };
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      `INSERT INTO admin_collaborators (
+        id, username, display_name, password_hash, access_code_hash, permissions, active, auth_version,
+        created_at, updated_at, last_login_at
+      ) VALUES ($1, $2, $3, '', $4, $5::jsonb, $6, 1, $7, $7, NULL)
+      RETURNING *`,
+      [
+        normalized.id,
+        normalized.username,
+        normalized.displayName,
+        normalized.accessCodeHash,
+        JSON.stringify(normalized.permissions),
+        normalized.active,
+        normalized.createdAt || new Date().toISOString(),
+      ]
+    );
+    return mapCollaboratorRow(rows[0]);
+  }
+  const collaborators = readJson(COLLABORATORS_FILE, []);
+  if (collaborators.some((item) => item.username === normalized.username)) {
+    const error = new Error('Collaborator username already exists.');
+    error.code = '23505';
+    throw error;
+  }
+  collaborators.unshift(normalized);
+  writeJson(COLLABORATORS_FILE, collaborators);
+  return normalized;
+}
+
+export async function updateCollaborator(id, patch) {
+  const normalizedId = String(id || '').trim();
+  if (!normalizedId) return null;
+  if (isDatabaseConfigured()) {
+    const fields = [];
+    const values = [];
+    let index = 1;
+    const columnMap = {
+      displayName: ['display_name', (value) => String(value || '').trim()],
+      accessCodeHash: ['access_code_hash', (value) => String(value || '')],
+      permissions: ['permissions', (value) => JSON.stringify(Array.isArray(value) ? value : []), '::jsonb'],
+      priceOverrides: ['price_overrides', (value) => JSON.stringify(value && typeof value === 'object' ? value : {}), '::jsonb'],
+      customization: ['customization', (value) => JSON.stringify(value && typeof value === 'object' ? value : {}), '::jsonb'],
+      active: ['active', (value) => Boolean(value)],
+    };
+    for (const [key, [column, transform, cast = '']] of Object.entries(columnMap)) {
+      if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+      values.push(transform(patch[key]));
+      fields.push(`${column} = $${index}${cast}`);
+      index += 1;
+    }
+    if (fields.length === 0) return findCollaboratorById(normalizedId);
+    values.push(normalizedId);
+    const securityChange = ['accessCodeHash', 'permissions', 'active'].some((key) =>
+      Object.prototype.hasOwnProperty.call(patch, key)
+    );
+    const { rows } = await getPool().query(
+      `UPDATE admin_collaborators
+       SET ${fields.join(', ')}${securityChange ? ', auth_version = auth_version + 1' : ''}, updated_at = NOW()
+       WHERE id = $${index}
+       RETURNING *`,
+      values
+    );
+    return mapCollaboratorRow(rows[0]);
+  }
+
+  const collaborators = readJson(COLLABORATORS_FILE, []);
+  const index = collaborators.findIndex((item) => item.id === normalizedId);
+  if (index < 0) return null;
+  collaborators[index] = {
+    ...collaborators[index],
+    ...patch,
+    authVersion: Number(collaborators[index].authVersion || 1) +
+      (['accessCodeHash', 'permissions', 'active'].some((key) => Object.prototype.hasOwnProperty.call(patch, key)) ? 1 : 0),
+    updatedAt: new Date().toISOString(),
+  };
+  writeJson(COLLABORATORS_FILE, collaborators);
+  return collaborators[index];
+}
+
+export async function recordCollaboratorLogin(id) {
+  const normalizedId = String(id || '').trim();
+  if (!normalizedId) return null;
+  const now = new Date().toISOString();
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      `UPDATE admin_collaborators SET last_login_at = NOW()
+       WHERE id = $1 AND active = TRUE RETURNING *`,
+      [normalizedId]
+    );
+    return mapCollaboratorRow(rows[0]);
+  }
+  const collaborators = readJson(COLLABORATORS_FILE, []);
+  const index = collaborators.findIndex((item) => item.id === normalizedId && item.active);
+  if (index < 0) return null;
+  collaborators[index] = { ...collaborators[index], lastLoginAt: now };
+  writeJson(COLLABORATORS_FILE, collaborators);
+  return collaborators[index];
 }
 
 // ---------- Coupons ----------
