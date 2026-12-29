@@ -9,6 +9,9 @@ export const config = {
   frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173',
   ctvBaseUrl: (process.env.CTV_BASE_URL || 'https://triutheis.id.vn').replace(/\/$/, ''),
   ctvApiKey: process.env.CTV_API_KEY || '',
+  upstreamLowBalanceThreshold: Number.isFinite(Number(process.env.CTV_LOW_BALANCE_THRESHOLD || 10))
+    ? Math.max(0, Number(process.env.CTV_LOW_BALANCE_THRESHOLD || 10))
+    : 10,
   adminPassword: process.env.ADMIN_PASSWORD || 'admin123',
   bank: {
     id: process.env.BANK_ID || 'MB',

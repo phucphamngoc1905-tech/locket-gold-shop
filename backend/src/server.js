@@ -444,6 +444,63 @@ function notifyAdminAsync(settings, payload) {
   sendAdminAlert({ webhookUrl: url, ...payload }).catch(() => {});
 }
 
+let lastUpstreamLowBalanceAlertAt = 0;
+const UPSTREAM_LOW_BALANCE_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+function extractUpstreamRemainingPoints(response) {
+  const candidates = [
+    response?.remaining_points,
+    response?.remainingPoints,
+    response?.remaining_credits,
+    response?.remainingCredits,
+    response?.points_remaining,
+    response?.credits_remaining,
+    response?.balance,
+    response?.data?.remaining_points,
+    response?.data?.remainingPoints,
+    response?.data?.remaining_credits,
+    response?.data?.remainingCredits,
+    response?.data?.balance,
+    response?.account?.remaining_points,
+    response?.account?.remainingPoints,
+    response?.account?.remaining_credits,
+    response?.account?.remainingCredits,
+    response?.account?.balance,
+  ];
+  for (const value of candidates) {
+    if (value === null || value === undefined || String(value).trim() === '') continue;
+    const points = Number(value);
+    if (Number.isFinite(points) && points >= 0) return points;
+  }
+  return null;
+}
+
+function notifyUpstreamLowBalance(settings, response, order, source) {
+  const remainingPoints = extractUpstreamRemainingPoints(response);
+  if (remainingPoints === null) return;
+
+  const threshold = config.upstreamLowBalanceThreshold;
+  const webhookUrl = settings?.discordWebhookUrl || config.discordWebhookUrl || '';
+  if (!webhookUrl) return;
+  if (remainingPoints > threshold) {
+    lastUpstreamLowBalanceAlertAt = 0;
+    return;
+  }
+  if (Date.now() - lastUpstreamLowBalanceAlertAt < UPSTREAM_LOW_BALANCE_ALERT_COOLDOWN_MS) return;
+  lastUpstreamLowBalanceAlertAt = Date.now();
+
+  notifyAdminAsync(settings, {
+    title: '⚠️ Số lượt Reseller upstream sắp hết',
+    color: 0xf59e0b,
+    description: `Tài khoản Reseller còn ${remainingPoints} lượt, đã chạm ngưỡng cảnh báo ${threshold} lượt.`,
+    fields: [
+      { name: 'Đơn vừa xử lý', value: order?.orderCode || '—', inline: true },
+      { name: 'Gói', value: order?.packageName || '—', inline: true },
+      { name: 'Nguồn', value: source || '—', inline: true },
+    ],
+  });
+}
+
 // ---------- Public Endpoints ----------
 
 app.get('/api/health', (_req, res) => {
@@ -1025,6 +1082,7 @@ async function processOrderActivation(order, options = {}) {
       packageId: order.packageId,
       note: combinedNote,
     });
+    notifyUpstreamLowBalance(settings, result, order, source);
 
     const activatedAt = new Date().toISOString();
     const expiresAt = computeOrderExpiry(activatedAt, order.days);
@@ -1055,6 +1113,7 @@ async function processOrderActivation(order, options = {}) {
 
     return updated;
   } catch (err) {
+    notifyUpstreamLowBalance(settings, err?.payload, order, source);
     const latest = await findOrderByCode(code);
     const nextRetry = Number(latest?.retryCount || 0) + 1;
     const isPaid = Boolean(paid || latest?.paidAt || latest?.status === 'paid_pending_activation');

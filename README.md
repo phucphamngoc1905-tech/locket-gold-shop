@@ -30,6 +30,7 @@ Cấu hình trong `backend/.env` (tham khảo `backend/.env.example`):
 - `DATABASE_URL`: Chuỗi kết nối Supabase PostgreSQL (khuyến nghị)
 - `TOKEN_SECRET`: Secret ký phiên đăng nhập khách (tùy chọn)
 - `CTV_API_KEY`: API Key CTV của bạn
+- `CTV_LOW_BALANCE_THRESHOLD`: Ngưỡng lượt upstream còn lại để cảnh báo Discord (mặc định 10)
 - `ADMIN_PASSWORD`: Mật khẩu đăng nhập `/admin` (hãy đổi khỏi mặc định)
 - `BANK_ID`, `BANK_ACCOUNT`, `BANK_ACCOUNT_NAME`: Tài khoản nhận tiền VietQR
 - `WEBHOOK_SECRET`: API key webhook SePay để xác thực thông báo thanh toán
@@ -52,3 +53,5 @@ Khách đăng nhập bằng Google hoặc Email/SĐT cùng mật khẩu. Cổng 
 ## Webhook tự động duyệt đơn
 
 - **SePay**: Trỏ webhook về `POST /api/webhook/bank`, kèm header `Authorization: Apikey <WEBHOOK_SECRET>` hoặc `x-webhook-secret`. Webhook tự đối soát đơn shop và nạp lượt CTV theo mã chuyển khoản.
+
+Cảnh báo Discord số dư upstream dùng webhook đã cấu hình trong `/admin` hoặc `DISCORD_WEBHOOK_URL`. Khi phản hồi nâng cấp trả số lượt còn lại không vượt `CTV_LOW_BALANCE_THRESHOLD`, shop gửi cảnh báo; cảnh báo được giới hạn một lần mỗi 6 giờ cho đến khi số dư tăng lại trên ngưỡng.
