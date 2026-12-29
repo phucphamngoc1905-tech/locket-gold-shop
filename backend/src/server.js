@@ -357,6 +357,52 @@ function publicCollaborator(collaborator) {
   };
 }
 
+function activationLinksFromResult(result) {
+  if (!result || typeof result !== 'object') return [];
+  const links = [];
+  const seen = new Set();
+  const labels = {
+    ios_url: 'Link cài đặt DNS (iOS)',
+    ios: 'Link cài đặt DNS (iOS)',
+    mobileconfig_url: 'Tải hồ sơ .mobileconfig (iOS)',
+    direct_mobileconfig_url: 'Tải trực tiếp .mobileconfig',
+    android_url: 'Link tải app Android (.apk)',
+    android: 'Link tải app Android (.apk)',
+    download_url: 'Link tải về',
+  };
+  const visit = (value, key = '', depth = 0) => {
+    if (depth > 6 || value == null) return;
+    if (typeof value === 'string') {
+      try {
+        const url = new URL(value);
+        if (!['http:', 'https:'].includes(url.protocol) || seen.has(url.href)) return;
+        seen.add(url.href);
+        links.push({ label: labels[key.toLowerCase()] || 'Link hồ sơ kích hoạt', url: url.href });
+      } catch {
+        // Ignore non-URL strings from the activation response.
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item) => visit(item, key, depth + 1));
+      return;
+    }
+    if (typeof value === 'object') {
+      Object.entries(value).forEach(([childKey, child]) => visit(child, childKey, depth + 1));
+    }
+  };
+  visit(result);
+
+  const src = result?.data && typeof result.data === 'object' ? { ...result, ...result.data } : result;
+  if (typeof src.short_code === 'string' && src.short_code && !seen.has(`https://dnss.is-not-a.dev/${src.short_code}`)) {
+    links.push({ label: 'Mở link kích hoạt', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.short_code)}` });
+  }
+  if (typeof src.android_short_code === 'string' && src.android_short_code && !seen.has(`https://dnss.is-not-a.dev/${src.android_short_code}`)) {
+    links.push({ label: 'Link tải app Android', url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.android_short_code)}` });
+  }
+  return links;
+}
+
 function publicCustomerOrder(order) {
   if (!order) return order;
   const {
@@ -366,7 +412,7 @@ function publicCustomerOrder(order) {
     creditCost: _creditCost,
     ...safeOrder
   } = order;
-  return safeOrder;
+  return { ...safeOrder, activationLinks: activationLinksFromResult(order.activationResult) };
 }
 
 async function resolveAdminPrincipal(req) {
@@ -1472,22 +1518,23 @@ app.get(
   ...requireCollaborator('ctv.customers'),
   asyncHandler(async (req, res) => {
     const orders = await getOrdersByCollaboratorId(req.adminPrincipal.id);
-    const latestByUsername = new Map();
+    const ordersCountByUsername = new Map();
     for (const order of orders) {
       const key = String(order.username || '').toLowerCase();
-      const existing = latestByUsername.get(key);
-      if (!existing || new Date(order.createdAt).getTime() > new Date(existing.createdAt).getTime()) latestByUsername.set(key, order);
+      ordersCountByUsername.set(key, (ordersCountByUsername.get(key) || 0) + 1);
     }
-    const customers = [...latestByUsername.values()].map((order) => ({
+    const customers = orders.map((order) => ({
       username: order.username,
       packageName: order.packageName,
       status: order.status,
       activatedAt: order.activatedAt,
       expiresAt: order.expiresAt,
       orderCode: order.orderCode,
+      createdAt: order.createdAt,
       os: order.os,
       activationError: order.activationError,
-      ordersCount: orders.filter((item) => String(item.username || '').toLowerCase() === String(order.username || '').toLowerCase()).length,
+      ordersCount: ordersCountByUsername.get(String(order.username || '').toLowerCase()) || 1,
+      activationLinks: activationLinksFromResult(order.activationResult),
     }));
     return res.json({ customers: customers.sort((a, b) => String(b.activatedAt || '').localeCompare(String(a.activatedAt || ''))) });
   })

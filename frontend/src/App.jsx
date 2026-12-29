@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Heart, LogOut, Store, User, X } from 'lucide-react';
+import { ExternalLink, Heart, LogOut, Store, User, X } from 'lucide-react';
 import Storefront from './components/Storefront';
 import AdminDashboard from './components/AdminDashboard';
 import CollaboratorPortal from './components/CollaboratorPortal';
@@ -395,6 +395,28 @@ export default function App() {
                               : ''}
                           </div>
                         )}
+                        {o.status === 'activated' && (
+                          o.activationLinks?.length ? (
+                            <div style={{ display: 'grid', gap: 6, marginTop: 9 }}>
+                              {o.activationLinks.map((link, index) => (
+                                <a
+                                  key={`${o.orderCode}-${index}`}
+                                  className="btn btn-gold"
+                                  href={link.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ justifyContent: 'space-between', fontSize: 12, padding: '8px 10px' }}
+                                >
+                                  {link.label || 'Mở link hồ sơ'} <ExternalLink size={14} />
+                                </a>
+                              ))}
+                            </div>
+                          ) : (
+                            <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 8 }}>
+                              Đơn đã kích hoạt nhưng chưa có link hồ sơ trả về. Bấm “Chi tiết đơn” để tải lại dữ liệu hoặc liên hệ hỗ trợ.
+                            </div>
+                          )
+                        )}
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
                         <span className={`status-badge status-${o.status}`}>
@@ -414,7 +436,7 @@ export default function App() {
                               setAuthModal('');
                             }}
                           >
-                            {o.status === 'activated' ? 'Tải lại hồ sơ' : 'Xem đơn'}
+                            {o.status === 'activated' ? 'Chi tiết đơn' : 'Xem đơn'}
                           </button>
                           <button
                             type="button"
