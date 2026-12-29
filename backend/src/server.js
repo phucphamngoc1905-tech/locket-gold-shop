@@ -205,12 +205,22 @@ async function getVerifiedRetailPackages() {
   return filterAvailablePackages(packages, upstreamIds);
 }
 
+function upstreamPackageCheckMessage(error) {
+  const status = Number(error?.status || 0);
+  const detail = String(error?.message || '').trim().slice(0, 180);
+  if (status === 401 || status === 403) {
+    return `Reseller từ chối phiên CTV/API key (HTTP ${status}): ${detail || 'hãy kiểm tra CTV_API_KEY.'}`;
+  }
+  if (detail.includes('Thiếu cấu hình CTV_API_KEY')) return detail;
+  return `Không thể kiểm tra danh sách gói upstream${status ? ` (HTTP ${status})` : ''}${detail ? `: ${detail}` : '.'}`;
+}
+
 async function ensureUpstreamPackageAvailable(packageId) {
   let upstreamIds;
   try {
     upstreamIds = await getUpstreamPackageIds();
-  } catch {
-    const error = new Error('Không thể xác minh gói với hệ thống nâng cấp. Hãy kiểm tra CTV_API_KEY và trạng thái API upstream.');
+  } catch (cause) {
+    const error = new Error(upstreamPackageCheckMessage(cause));
     error.status = 503;
     throw error;
   }
@@ -1302,9 +1312,9 @@ app.get(
     let availablePackages;
     try {
       availablePackages = await getVerifiedRetailPackages();
-    } catch {
+    } catch (error) {
       return res.status(503).json({
-        error: 'Không thể kiểm tra danh sách gói trên hệ thống nâng cấp. Tạm khóa kích hoạt để tránh dùng gói lỗi.',
+        error: `${upstreamPackageCheckMessage(error)} Tạm khóa kích hoạt để tránh dùng gói lỗi.`,
       });
     }
     if (!availablePackages.length) {
