@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS admin_collaborators (
   password_hash TEXT NOT NULL,
   access_code_hash TEXT NOT NULL DEFAULT '',
   permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  credit_balance INTEGER NOT NULL DEFAULT 0,
+  price_overrides JSONB NOT NULL DEFAULT '{}'::jsonb,
+  customization JSONB NOT NULL DEFAULT '{}'::jsonb,
   active BOOLEAN NOT NULL DEFAULT TRUE,
   auth_version INTEGER NOT NULL DEFAULT 1,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -27,6 +30,9 @@ CREATE TABLE IF NOT EXISTS admin_collaborators (
   last_login_at TIMESTAMPTZ
 );
 ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS access_code_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS credit_balance INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS price_overrides JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS customization JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_admin_collaborators_active ON admin_collaborators(active);
 
 CREATE TABLE IF NOT EXISTS packages (
@@ -73,6 +79,35 @@ CREATE TABLE IF NOT EXISTS orders (
   expires_at TIMESTAMPTZ,
   payment_expires_at TIMESTAMPTZ
 );
+
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS collaborator_id TEXT REFERENCES admin_collaborators(id) ON DELETE SET NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS credit_cost INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_orders_collaborator_id ON orders(collaborator_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS collaborator_topups (
+  order_code TEXT PRIMARY KEY,
+  payos_order_code BIGINT UNIQUE,
+  collaborator_id TEXT NOT NULL REFERENCES admin_collaborators(id) ON DELETE CASCADE,
+  credits INTEGER NOT NULL CHECK (credits > 0),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  status TEXT NOT NULL DEFAULT 'pending_payment',
+  payment JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  paid_at TIMESTAMPTZ,
+  payment_expires_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_collaborator_topups_owner ON collaborator_topups(collaborator_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS collaborator_credit_ledger (
+  id TEXT PRIMARY KEY,
+  collaborator_id TEXT NOT NULL REFERENCES admin_collaborators(id) ON DELETE CASCADE,
+  delta INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  reference_id TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_collaborator_credit_ledger_owner ON collaborator_credit_ledger(collaborator_id, created_at DESC);
 
 -- Safe migrations for existing deployments
 ALTER TABLE packages ADD COLUMN IF NOT EXISTS cost_price INTEGER NOT NULL DEFAULT 0;
@@ -128,6 +163,8 @@ CREATE TABLE IF NOT EXISTS settings (
 -- Backend connects directly via DATABASE_URL (postgres role), which bypasses RLS safely.
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE admin_collaborators ENABLE ROW LEVEL SECURITY;
+ALTER TABLE collaborator_topups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE collaborator_credit_ledger ENABLE ROW LEVEL SECURITY;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
@@ -135,6 +172,14 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
     EXECUTE 'REVOKE ALL ON TABLE admin_collaborators FROM authenticated';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE collaborator_topups FROM anon';
+    EXECUTE 'REVOKE ALL ON TABLE collaborator_credit_ledger FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE collaborator_topups FROM authenticated';
+    EXECUTE 'REVOKE ALL ON TABLE collaborator_credit_ledger FROM authenticated';
   END IF;
 END $$;
 ALTER TABLE packages ENABLE ROW LEVEL SECURITY;

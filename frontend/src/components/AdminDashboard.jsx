@@ -69,6 +69,56 @@ const COLLABORATOR_PERMISSION_OPTIONS = [
     label: 'Xem nhật ký webhook',
     description: 'Xem trạng thái giao dịch và payload webhook đã lưu.',
   },
+  {
+    id: 'ctv.overview',
+    label: 'Tổng quan CTV',
+    description: 'Xem lượt kích hoạt, khách, doanh thu và biểu đồ 7 ngày.',
+  },
+  {
+    id: 'ctv.activate',
+    label: 'Kích hoạt gói',
+    description: 'Kiểm tra username Locket, chọn gói và dùng lượt CTV để kích hoạt.',
+  },
+  {
+    id: 'ctv.customers',
+    label: 'Khách hàng',
+    description: 'Xem trạng thái gói, hạn sử dụng và lỗi của khách do CTV này kích hoạt.',
+  },
+  {
+    id: 'ctv.topup',
+    label: 'Nạp lượt',
+    description: 'Tạo QR/PayOS và xem lịch sử webhook cộng lượt.',
+  },
+  {
+    id: 'ctv.pricing',
+    label: 'Giá bán riêng',
+    description: 'Tùy chỉnh giá niêm yết cho khách của tài khoản CTV này.',
+  },
+  {
+    id: 'ctv.leaderboard',
+    label: 'Bảng xếp hạng',
+    description: 'Xem số lượt kích hoạt và thứ hạng CTV, tên người khác được ẩn.',
+  },
+  {
+    id: 'ctv.customize',
+    label: 'Tùy chỉnh nội dung',
+    description: 'Lưu lời nhắn, tên widget, thứ tự filter, sticker, photobooth và thông báo.',
+  },
+  {
+    id: 'ctv.api',
+    label: 'Tài liệu API',
+    description: 'Xem hướng dẫn kết nối API của cổng CTV.',
+  },
+  {
+    id: 'ctv.account',
+    label: 'Tài khoản CTV',
+    description: 'Xem trạng thái tài khoản và số dư lượt.',
+  },
+];
+
+const DEFAULT_CTV_PERMISSIONS = [
+  'ctv.overview', 'ctv.activate', 'ctv.customers', 'ctv.topup', 'ctv.pricing',
+  'ctv.leaderboard', 'ctv.customize', 'ctv.api', 'ctv.account',
 ];
 
 function hasPermission(principal, permission) {
@@ -118,7 +168,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
   const [collaborators, setCollaborators] = useState([]);
   const [collaboratorForm, setCollaboratorForm] = useState({
     displayName: '',
-    permissions: ['orders.read'],
+    permissions: DEFAULT_CTV_PERMISSIONS,
   });
   const [collaboratorEdits, setCollaboratorEdits] = useState({});
   const [issuedAccessCode, setIssuedAccessCode] = useState(null);
@@ -273,7 +323,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
     try {
       const result = await api.adminCreateCollaborator(token, collaboratorForm);
       setIssuedAccessCode({ displayName: result.collaborator.displayName, accessCode: result.accessCode });
-      setCollaboratorForm({ displayName: '', permissions: ['orders.read'] });
+      setCollaboratorForm({ displayName: '', permissions: DEFAULT_CTV_PERMISSIONS });
       setMessage({ type: 'success', text: 'Đã tạo CTV. Hãy gửi mã truy cập hiển thị bên dưới cho người này.' });
       await loadAll();
     } catch (err) {
@@ -1208,7 +1258,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
                   return (
                     <section key={collaborator.id} style={{ border: '1px solid var(--border)', borderRadius: 12, padding: 14 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
-                        <div><strong>{collaborator.displayName}</strong><div style={{ color: 'var(--muted)', fontSize: 12 }}>Mã tài khoản: {collaborator.id} · Đăng nhập gần nhất: {collaborator.lastLoginAt ? new Date(collaborator.lastLoginAt).toLocaleString('vi-VN') : 'Chưa đăng nhập'}</div></div>
+                        <div><strong>{collaborator.displayName}</strong><div style={{ color: 'var(--muted)', fontSize: 12 }}>Mã tài khoản: {collaborator.id} · Số dư: {collaborator.creditBalance || 0} lượt · Đăng nhập gần nhất: {collaborator.lastLoginAt ? new Date(collaborator.lastLoginAt).toLocaleString('vi-VN') : 'Chưa đăng nhập'}</div></div>
                         <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}><input type="checkbox" checked={Boolean(draft.active)} onChange={(e) => updateCollaboratorDraft(collaborator.id, { active: e.target.checked })} /> Tài khoản đang hoạt động</label>
                       </div>
                       <div className="field">
