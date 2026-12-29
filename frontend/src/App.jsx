@@ -27,6 +27,7 @@ export default function App() {
   const [renewPreset, setRenewPreset] = useState(null);
 
   const [authModal, setAuthModal] = useState(''); // 'login' | 'register' | 'orders' | ''
+  const [supportModal, setSupportModal] = useState(false);
   const [nameInput, setNameInput] = useState('');
   const [idInput, setIdInput] = useState('');
   const [pwInput, setPwInput] = useState('');
@@ -150,11 +151,9 @@ export default function App() {
           )}
 
           <div className="nav-actions">
-            {shopInfo.supportZalo && (
-              <a href={shopInfo.supportZalo} target="_blank" rel="noreferrer" className="btn">
-                Hỗ trợ
-              </a>
-            )}
+            <button type="button" className="btn" onClick={() => setSupportModal(true)}>
+              Hỗ trợ
+            </button>
             {page === 'shop' ? (
               user ? (
                 <>
@@ -342,6 +341,57 @@ export default function App() {
               </>
             )}
 
+          </div>
+        </div>
+      )}
+
+      {supportModal && (
+        <div className="modal-backdrop" onClick={() => setSupportModal(false)}>
+          <div
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="shop-support-title"
+            style={{ maxWidth: 440 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <h2 id="shop-support-title" className="section-title" style={{ margin: 0 }}>
+                Thông tin shop
+              </h2>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: 6 }}
+                aria-label="Đóng thông tin shop"
+                onClick={() => setSupportModal(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p style={{ color: 'var(--muted)', margin: '0 0 14px' }}>
+              {shopInfo.shopName || 'Locket Gold Store'} · Liên hệ shop để được hỗ trợ đơn hàng.
+            </p>
+            <div style={{ display: 'grid', gap: 9 }}>
+              <a
+                href="https://www.facebook.com/phuc.phamngoc.1905/"
+                target="_blank"
+                rel="noreferrer"
+                className="btn"
+                style={{ justifyContent: 'space-between' }}
+              >
+                Facebook <ExternalLink size={14} />
+              </a>
+              <a
+                href={shopInfo.supportZalo || 'https://zalo.me/0338840890'}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-gold"
+                style={{ justifyContent: 'space-between' }}
+              >
+                Zalo · 0338840890 <ExternalLink size={14} />
+              </a>
+            </div>
           </div>
         </div>
       )}
