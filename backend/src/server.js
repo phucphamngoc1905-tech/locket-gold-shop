@@ -9,17 +9,21 @@ import { closeDatabase, initDatabase, isDatabaseConfigured } from './db.js';
 import { sendAdminAlert } from './notify.js';
 import {
   addWebhookLog,
+  createCollaborator,
   createOrder,
   createUser,
   decrementCouponUsage,
   deleteCoupon,
   expireStaleOrders,
   findCouponByCode,
+  findCollaboratorById,
+  findCollaboratorByUsername,
   findOrderByCode,
   findOrderByPayosCode,
   findUserById,
   findUserByIdentifier,
   getCoupons,
+  getCollaborators,
   getOrders,
   getOrdersByUserId,
   getLocketPlanLimits,
@@ -28,8 +32,10 @@ import {
   getWebhookLogs,
   hasUsedFreeTrial,
   incrementCouponUsage,
+  recordCollaboratorLogin,
   saveRetailPackages,
   saveSettings,
+  updateCollaborator,
   updateOrder,
   upsertCoupon,
 } from './store.js';
@@ -163,6 +169,15 @@ const TOKEN_SECRET =
 
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const COLLABORATOR_PERMISSIONS = new Set([
+  'orders.read',
+  'orders.manage',
+  'orders.finance',
+  'orders.export',
+  'packages.manage',
+  'coupons.manage',
+  'webhooks.read',
+]);
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
@@ -210,6 +225,17 @@ function signAdminToken() {
   return signToken({ role: 'admin', pwTag }, ADMIN_TOKEN_TTL_MS);
 }
 
+function signCollaboratorToken(collaborator) {
+  return signToken(
+    {
+      role: 'collaborator',
+      collaboratorId: collaborator.id,
+      authVersion: collaborator.authVersion,
+    },
+    ADMIN_TOKEN_TTL_MS
+  );
+}
+
 function verifyAdminToken(token) {
   const data = verifyToken(token);
   if (!data || data.role !== 'admin') return false;
@@ -254,6 +280,77 @@ function requireAdmin(req, res, next) {
   }
 
   return res.status(401).json({ error: 'Phiên quản trị hết hạn hoặc sai mật khẩu.' });
+}
+
+function hasStaffPermission(principal, permission) {
+  if (principal?.role === 'admin') return true;
+  const permissions = new Set(principal?.permissions || []);
+  if (permissions.has(permission)) return true;
+  const impliedPermissions = {
+    'orders.read': ['orders.manage', 'orders.finance', 'orders.export'],
+    'packages.read': ['packages.manage'],
+    'coupons.read': ['coupons.manage'],
+  };
+  return (impliedPermissions[permission] || []).some((item) => permissions.has(item));
+}
+
+function publicCollaborator(collaborator) {
+  return {
+    id: collaborator.id,
+    username: collaborator.username,
+    displayName: collaborator.displayName,
+    permissions: collaborator.permissions || [],
+    active: Boolean(collaborator.active),
+    createdAt: collaborator.createdAt,
+    updatedAt: collaborator.updatedAt,
+    lastLoginAt: collaborator.lastLoginAt || null,
+  };
+}
+
+async function resolveAdminPrincipal(req) {
+  const bearer = req.headers.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : '';
+  if (bearer && verifyAdminToken(bearer)) {
+    return { role: 'admin', displayName: 'Admin', permissions: ['*'] };
+  }
+
+  const headerPw = req.headers['x-admin-password'] || bearer;
+  if (headerPw && safeEqual(headerPw, config.adminPassword)) {
+    return { role: 'admin', displayName: 'Admin', permissions: ['*'] };
+  }
+
+  const token = verifyToken(bearer);
+  if (!token || token.role !== 'collaborator' || !token.collaboratorId) return null;
+  const collaborator = await findCollaboratorById(token.collaboratorId);
+  if (
+    !collaborator ||
+    !collaborator.active ||
+    Number(token.authVersion) !== Number(collaborator.authVersion)
+  ) {
+    return null;
+  }
+  return {
+    role: 'collaborator',
+    id: collaborator.id,
+    username: collaborator.username,
+    displayName: collaborator.displayName,
+    permissions: collaborator.permissions || [],
+  };
+}
+
+function requireStaff(permission = '') {
+  return asyncHandler(async (req, res, next) => {
+    const principal = await resolveAdminPrincipal(req);
+    if (!principal) {
+      return res.status(401).json({ error: 'Phiên quản trị hết hạn hoặc không hợp lệ.' });
+    }
+    if (permission && !hasStaffPermission(principal, permission)) {
+      return res.status(403).json({ error: 'Tài khoản cộng tác viên chưa được cấp quyền này.' });
+    }
+    req.adminPrincipal = principal;
+    return next();
+  });
 }
 
 function evaluateCoupon(coupon, originalAmount) {
@@ -1138,13 +1235,160 @@ async function processOrderActivation(order, options = {}) {
 
 // ---------- Admin Endpoints ----------
 
-app.post('/api/admin/login', authLimiter, (req, res) => {
-  const { password } = req.body || {};
-  if (!password || !safeEqual(password, config.adminPassword)) {
-    return res.status(401).json({ error: 'Mật khẩu quản trị không đúng.' });
-  }
-  return res.json({ ok: true, token: signAdminToken() });
+app.post(
+  '/api/admin/login',
+  authLimiter,
+  asyncHandler(async (req, res) => {
+    const { password } = req.body || {};
+    const username = String(req.body?.username || req.body?.identifier || '')
+      .trim()
+      .toLowerCase();
+
+    if (username) {
+      const collaborator = await findCollaboratorByUsername(username);
+      if (
+        !collaborator ||
+        !collaborator.active ||
+        !verifyPassword(password, collaborator.passwordHash)
+      ) {
+        return res.status(401).json({ error: 'Tài khoản cộng tác viên hoặc mật khẩu không đúng.' });
+      }
+      const loggedInCollaborator = await recordCollaboratorLogin(collaborator.id);
+      if (!loggedInCollaborator) {
+        return res.status(401).json({ error: 'Tài khoản cộng tác viên đang bị khóa.' });
+      }
+      return res.json({
+        ok: true,
+        token: signCollaboratorToken(loggedInCollaborator),
+        principal: {
+          role: 'collaborator',
+          id: loggedInCollaborator.id,
+          username: loggedInCollaborator.username,
+          displayName: loggedInCollaborator.displayName,
+          permissions: loggedInCollaborator.permissions || [],
+        },
+      });
+    }
+
+    if (!password || !safeEqual(password, config.adminPassword)) {
+      return res.status(401).json({ error: 'Mật khẩu quản trị không đúng.' });
+    }
+    return res.json({
+      ok: true,
+      token: signAdminToken(),
+      principal: { role: 'admin', displayName: 'Admin', permissions: ['*'] },
+    });
+  })
+);
+
+app.get('/api/admin/me', requireStaff(), (req, res) => {
+  return res.json({ principal: req.adminPrincipal });
 });
+
+app.get(
+  '/api/admin/collaborators',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const collaborators = (await getCollaborators()).map(publicCollaborator);
+    return res.json({ collaborators });
+  })
+);
+
+app.post(
+  '/api/admin/collaborators',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const displayName = String(req.body?.displayName || '').trim();
+    const password = String(req.body?.password || '');
+    const permissions = req.body?.permissions;
+    if (!/^[a-z0-9._-]{3,40}$/.test(username)) {
+      return res.status(400).json({
+        error: 'Tên đăng nhập gồm 3–40 ký tự chữ thường, số, dấu chấm, gạch dưới hoặc gạch ngang.',
+      });
+    }
+    if (!displayName || displayName.length > 80) {
+      return res.status(400).json({ error: 'Tên hiển thị bắt buộc và tối đa 80 ký tự.' });
+    }
+    if (password.length < 12 || password.length > 128) {
+      return res.status(400).json({ error: 'Mật khẩu cộng tác viên cần từ 12 đến 128 ký tự.' });
+    }
+    if (
+      !Array.isArray(permissions) ||
+      permissions.length === 0 ||
+      permissions.some((permission) => !COLLABORATOR_PERMISSIONS.has(permission))
+    ) {
+      return res.status(400).json({ error: 'Chọn ít nhất một quyền hợp lệ cho cộng tác viên.' });
+    }
+
+    try {
+      const collaborator = await createCollaborator({
+        id: `ctv_${crypto.randomBytes(8).toString('hex')}`,
+        username,
+        displayName,
+        passwordHash: hashPassword(password),
+        permissions: [...new Set(permissions)],
+        active: true,
+        createdAt: new Date().toISOString(),
+      });
+      return res.status(201).json({ collaborator: publicCollaborator(collaborator) });
+    } catch (err) {
+      if (err?.code === '23505') {
+        return res.status(409).json({ error: 'Tên đăng nhập cộng tác viên đã được sử dụng.' });
+      }
+      throw err;
+    }
+  })
+);
+
+app.patch(
+  '/api/admin/collaborators/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const existing = await findCollaboratorById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy tài khoản cộng tác viên.' });
+    }
+
+    const patch = {};
+    if (req.body?.displayName !== undefined) {
+      const displayName = String(req.body.displayName || '').trim();
+      if (!displayName || displayName.length > 80) {
+        return res.status(400).json({ error: 'Tên hiển thị bắt buộc và tối đa 80 ký tự.' });
+      }
+      patch.displayName = displayName;
+    }
+    if (req.body?.permissions !== undefined) {
+      const permissions = req.body.permissions;
+      if (
+        !Array.isArray(permissions) ||
+        permissions.some((permission) => !COLLABORATOR_PERMISSIONS.has(permission))
+      ) {
+        return res.status(400).json({ error: 'Danh sách quyền cộng tác viên không hợp lệ.' });
+      }
+      patch.permissions = [...new Set(permissions)];
+    }
+    if (req.body?.active !== undefined) {
+      if (typeof req.body.active !== 'boolean') {
+        return res.status(400).json({ error: 'Trạng thái tài khoản không hợp lệ.' });
+      }
+      patch.active = req.body.active;
+    }
+    if (req.body?.password !== undefined && String(req.body.password)) {
+      const password = String(req.body.password);
+      if (password.length < 12 || password.length > 128) {
+        return res.status(400).json({ error: 'Mật khẩu cộng tác viên cần từ 12 đến 128 ký tự.' });
+      }
+      patch.passwordHash = hashPassword(password);
+    }
+    if (Object.keys(patch).length === 0) {
+      return res.status(400).json({ error: 'Không có thay đổi để lưu.' });
+    }
+
+    const collaborator = await updateCollaborator(existing.id, patch);
+    return res.json({ collaborator: publicCollaborator(collaborator) });
+  })
+);
 
 function filterOrdersList(allOrders, { statusFilter = '', q = '', from = '', to = '' }) {
   let orders = allOrders;
@@ -1178,7 +1422,7 @@ function filterOrdersList(allOrders, { statusFilter = '', q = '', from = '', to 
 
 app.get(
   '/api/admin/orders',
-  requireAdmin,
+  requireStaff('orders.read'),
   asyncHandler(async (req, res) => {
     await expireStaleOrders();
     const statusFilter = String(req.query.status || '').trim();
@@ -1230,13 +1474,33 @@ app.get(
       revenue30d,
     };
 
-    return res.json({ orders, summary });
+    const canSeeFinancials = hasStaffPermission(req.adminPrincipal, 'orders.finance');
+    const ordersWithoutPaymentDetails =
+      req.adminPrincipal.role === 'admin'
+        ? orders
+        : orders.map(({ payment, ...order }) => order);
+    if (!canSeeFinancials) {
+      const safeOrders = ordersWithoutPaymentDetails.map(
+        ({ originalAmount, discountAmount, amount, costPrice, ...order }) => order
+      );
+      const safeSummary = {
+        total: summary.total,
+        pending_payment: summary.pending_payment,
+        paid_pending_activation: summary.paid_pending_activation,
+        activated: summary.activated,
+        failed: summary.failed,
+        cancelled: summary.cancelled,
+        expired: summary.expired,
+      };
+      return res.json({ orders: safeOrders, summary: safeSummary });
+    }
+    return res.json({ orders: ordersWithoutPaymentDetails, summary });
   })
 );
 
 app.get(
   '/api/admin/orders/export',
-  requireAdmin,
+  requireStaff('orders.export'),
   asyncHandler(async (req, res) => {
     const allOrders = await getOrders();
     const orders = filterOrdersList(allOrders, {
@@ -1304,7 +1568,7 @@ app.get(
 
 app.post(
   '/api/admin/orders/:orderCode/approve',
-  requireAdmin,
+  requireStaff('orders.manage'),
   asyncHandler(async (req, res) => {
     const order = await findOrderByCode(req.params.orderCode);
     if (!order) {
@@ -1332,7 +1596,7 @@ app.post(
 
 app.post(
   '/api/admin/orders/:orderCode/retry',
-  requireAdmin,
+  requireStaff('orders.manage'),
   asyncHandler(async (req, res) => {
     const order = await findOrderByCode(req.params.orderCode);
     if (!order) {
@@ -1358,7 +1622,7 @@ app.post(
 
 app.post(
   '/api/admin/orders/:orderCode/reject',
-  requireAdmin,
+  requireStaff('orders.manage'),
   asyncHandler(async (req, res) => {
     const order = await findOrderByCode(req.params.orderCode);
     if (!order) {
@@ -1378,7 +1642,7 @@ app.post(
 
 app.get(
   '/api/admin/packages',
-  requireAdmin,
+  requireStaff('packages.read'),
   asyncHandler(async (_req, res) => {
     res.json({ packages: await getRetailPackages() });
   })
@@ -1386,7 +1650,7 @@ app.get(
 
 app.put(
   '/api/admin/packages/:packageId',
-  requireAdmin,
+  requireStaff('packages.manage'),
   asyncHandler(async (req, res) => {
     const { packageId } = req.params;
     const packages = await getRetailPackages();
@@ -1414,7 +1678,7 @@ app.put(
 // Admin Coupons CRUD
 app.get(
   '/api/admin/coupons',
-  requireAdmin,
+  requireStaff('coupons.read'),
   asyncHandler(async (_req, res) => {
     res.json({ coupons: await getCoupons() });
   })
@@ -1422,7 +1686,7 @@ app.get(
 
 app.post(
   '/api/admin/coupons',
-  requireAdmin,
+  requireStaff('coupons.manage'),
   asyncHandler(async (req, res) => {
     const code = String(req.body?.code || '')
       .trim()
@@ -1438,7 +1702,7 @@ app.post(
 
 app.put(
   '/api/admin/coupons/:code',
-  requireAdmin,
+  requireStaff('coupons.manage'),
   asyncHandler(async (req, res) => {
     const existing = await findCouponByCode(req.params.code);
     if (!existing) {
@@ -1451,7 +1715,7 @@ app.put(
 
 app.delete(
   '/api/admin/coupons/:code',
-  requireAdmin,
+  requireStaff('coupons.manage'),
   asyncHandler(async (req, res) => {
     const deleted = await deleteCoupon(req.params.code);
     if (!deleted) {
@@ -1464,7 +1728,7 @@ app.delete(
 // Admin Webhook Logs
 app.get(
   '/api/admin/webhook-logs',
-  requireAdmin,
+  requireStaff('webhooks.read'),
   asyncHandler(async (req, res) => {
     const logs = await getWebhookLogs({
       limit: req.query.limit || 100,

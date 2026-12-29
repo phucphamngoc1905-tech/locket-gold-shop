@@ -92,10 +92,30 @@ export const api = {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     }),
 
-  adminLogin: (password) =>
+  adminLogin: (payload) =>
     request('/api/admin/login', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify(typeof payload === 'string' ? { password: payload } : payload),
+    }),
+  adminGetMe: (token) =>
+    request('/api/admin/me', {
+      headers: adminHeaders(token),
+    }),
+  adminGetCollaborators: (token) =>
+    request('/api/admin/collaborators', {
+      headers: adminHeaders(token),
+    }),
+  adminCreateCollaborator: (token, payload) =>
+    request('/api/admin/collaborators', {
+      method: 'POST',
+      headers: adminHeaders(token),
+      body: JSON.stringify(payload),
+    }),
+  adminUpdateCollaborator: (token, collaboratorId, payload) =>
+    request(`/api/admin/collaborators/${encodeURIComponent(collaboratorId)}`, {
+      method: 'PATCH',
+      headers: adminHeaders(token),
+      body: JSON.stringify(payload),
     }),
   adminGetOrders: (token, filters = {}) => {
     const query = typeof filters === 'string' ? { status: filters } : filters;

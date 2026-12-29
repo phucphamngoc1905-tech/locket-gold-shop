@@ -11,6 +11,7 @@ const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const PACKAGES_FILE = path.join(DATA_DIR, 'packages.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const COLLABORATORS_FILE = path.join(DATA_DIR, 'collaborators.json');
 const COUPONS_FILE = path.join(DATA_DIR, 'coupons.json');
 const WEBHOOK_LOGS_FILE = path.join(DATA_DIR, 'webhook_logs.json');
 
@@ -129,6 +130,22 @@ function mapUserRow(row) {
     phoneVerified: Boolean(row.phone_verified),
     passwordHash: row.password_hash || '',
     createdAt: toIso(row.created_at),
+  };
+}
+
+function mapCollaboratorRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name,
+    passwordHash: row.password_hash || '',
+    permissions: Array.isArray(row.permissions) ? row.permissions : [],
+    active: Boolean(row.active),
+    authVersion: Number(row.auth_version || 1),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+    lastLoginAt: toIso(row.last_login_at),
   };
 }
 
@@ -668,6 +685,143 @@ export async function createUser(user) {
   users.push(user);
   writeJson(USERS_FILE, users);
   return user;
+}
+
+export async function getCollaborators() {
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      'SELECT * FROM admin_collaborators ORDER BY created_at DESC'
+    );
+    return rows.map(mapCollaboratorRow);
+  }
+  return readJson(COLLABORATORS_FILE, []);
+}
+
+export async function findCollaboratorById(id) {
+  if (!id) return null;
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      'SELECT * FROM admin_collaborators WHERE id = $1 LIMIT 1',
+      [id]
+    );
+    return mapCollaboratorRow(rows[0]);
+  }
+  return readJson(COLLABORATORS_FILE, []).find((item) => item.id === id) || null;
+}
+
+export async function findCollaboratorByUsername(username) {
+  const normalized = String(username || '').trim().toLowerCase();
+  if (!normalized) return null;
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      'SELECT * FROM admin_collaborators WHERE username = $1 LIMIT 1',
+      [normalized]
+    );
+    return mapCollaboratorRow(rows[0]);
+  }
+  return readJson(COLLABORATORS_FILE, []).find((item) => item.username === normalized) || null;
+}
+
+export async function createCollaborator(collaborator) {
+  const normalized = {
+    ...collaborator,
+    username: String(collaborator.username || '').trim().toLowerCase(),
+    permissions: Array.isArray(collaborator.permissions) ? collaborator.permissions : [],
+    active: collaborator.active !== false,
+    authVersion: 1,
+  };
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      `INSERT INTO admin_collaborators (
+        id, username, display_name, password_hash, permissions, active, auth_version,
+        created_at, updated_at, last_login_at
+      ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, 1, $7, $7, NULL)
+      RETURNING *`,
+      [
+        normalized.id,
+        normalized.username,
+        normalized.displayName,
+        normalized.passwordHash,
+        JSON.stringify(normalized.permissions),
+        normalized.active,
+        normalized.createdAt || new Date().toISOString(),
+      ]
+    );
+    return mapCollaboratorRow(rows[0]);
+  }
+  const collaborators = readJson(COLLABORATORS_FILE, []);
+  if (collaborators.some((item) => item.username === normalized.username)) {
+    const error = new Error('Collaborator username already exists.');
+    error.code = '23505';
+    throw error;
+  }
+  collaborators.unshift(normalized);
+  writeJson(COLLABORATORS_FILE, collaborators);
+  return normalized;
+}
+
+export async function updateCollaborator(id, patch) {
+  const normalizedId = String(id || '').trim();
+  if (!normalizedId) return null;
+  if (isDatabaseConfigured()) {
+    const fields = [];
+    const values = [];
+    let index = 1;
+    const columnMap = {
+      displayName: ['display_name', (value) => String(value || '').trim()],
+      passwordHash: ['password_hash', (value) => String(value || '')],
+      permissions: ['permissions', (value) => JSON.stringify(Array.isArray(value) ? value : []), '::jsonb'],
+      active: ['active', (value) => Boolean(value)],
+    };
+    for (const [key, [column, transform, cast = '']] of Object.entries(columnMap)) {
+      if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+      values.push(transform(patch[key]));
+      fields.push(`${column} = $${index}${cast}`);
+      index += 1;
+    }
+    if (fields.length === 0) return findCollaboratorById(normalizedId);
+    values.push(normalizedId);
+    const { rows } = await getPool().query(
+      `UPDATE admin_collaborators
+       SET ${fields.join(', ')}, auth_version = auth_version + 1, updated_at = NOW()
+       WHERE id = $${index}
+       RETURNING *`,
+      values
+    );
+    return mapCollaboratorRow(rows[0]);
+  }
+
+  const collaborators = readJson(COLLABORATORS_FILE, []);
+  const index = collaborators.findIndex((item) => item.id === normalizedId);
+  if (index < 0) return null;
+  collaborators[index] = {
+    ...collaborators[index],
+    ...patch,
+    authVersion: Number(collaborators[index].authVersion || 1) + 1,
+    updatedAt: new Date().toISOString(),
+  };
+  writeJson(COLLABORATORS_FILE, collaborators);
+  return collaborators[index];
+}
+
+export async function recordCollaboratorLogin(id) {
+  const normalizedId = String(id || '').trim();
+  if (!normalizedId) return null;
+  const now = new Date().toISOString();
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      `UPDATE admin_collaborators SET last_login_at = NOW()
+       WHERE id = $1 AND active = TRUE RETURNING *`,
+      [normalizedId]
+    );
+    return mapCollaboratorRow(rows[0]);
+  }
+  const collaborators = readJson(COLLABORATORS_FILE, []);
+  const index = collaborators.findIndex((item) => item.id === normalizedId && item.active);
+  if (index < 0) return null;
+  collaborators[index] = { ...collaborators[index], lastLoginAt: now };
+  writeJson(COLLABORATORS_FILE, collaborators);
+  return collaborators[index];
 }
 
 // ---------- Coupons ----------

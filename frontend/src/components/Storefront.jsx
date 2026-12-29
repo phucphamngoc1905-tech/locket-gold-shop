@@ -1516,6 +1516,24 @@ export default function Storefront({
             Locket Gold chuẩn DNS riêng cho iOS & Android
           </div>
           <div className="footer-links">
+            <a
+              className="link-btn"
+              href="https://www.facebook.com/phuc.phamngoc.1905/"
+              target="_blank"
+              rel="noreferrer"
+              style={{ textDecoration: 'none' }}
+            >
+              Facebook
+            </a>
+            <a
+              className="link-btn"
+              href="https://zalo.me/0338840890"
+              target="_blank"
+              rel="noreferrer"
+              style={{ textDecoration: 'none' }}
+            >
+              Zalo: 0338840890
+            </a>
             <button type="button" className="link-btn" onClick={() => setShowPolicy(true)}>
               Điều khoản & Bảo hành
             </button>
