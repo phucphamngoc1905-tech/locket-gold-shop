@@ -19,6 +19,18 @@ const PERMISSION_TABS = [
   ['ctv.account', 'account', 'Tài khoản', Shield],
 ];
 
+const MITM_APP_OPTIONS = [
+  ['locket', 'Locket'],
+  ['youtube', 'YouTube'],
+  ['spotify', 'Spotify'],
+  ['soundcloud', 'SoundCloud'],
+  ['duolingo', 'Duolingo'],
+  ['alight_motion', 'Alight Motion'],
+  ['picsart', 'Picsart'],
+  ['truecaller', 'Truecaller'],
+  ['wink', 'Wink'],
+];
+
 const EMPTY_CUSTOMIZATION = {
   caption: '', widgetTitle: '', widgetUrl: '', widgetPlacement: 'bottom', filterSort: 'newest',
   stickerNotes: '', photoboothNotes: '', notificationText: '',
@@ -347,7 +359,21 @@ export default function CollaboratorPortal() {
             {profile?.valid && <div className="alert alert-success" style={{ display: 'flex', alignItems: 'center', gap: 9 }}>{profile.avatarUrl && <img src={profile.avatarUrl} alt="" style={{ width: 34, height: 34, borderRadius: 99 }} />}<span><strong>@{profile.username}</strong><small style={{ display: 'block' }}>Tài khoản Locket đã được kiểm tra</small></span></div>}
             <div className="field"><label>Gói</label><select className="input" required value={packageId || packages[0]?.packageId || ''} onChange={(event) => setPackageId(event.target.value)}>{packages.map((pkg) => <option key={pkg.packageId} value={pkg.packageId}>{pkg.name} · {pkg.creditCost} lượt · {formatVnd(pkg.retailPrice)}</option>)}</select></div>
             <div className="field"><label>Hệ điều hành</label><select className="input" value={os} onChange={(event) => setOs(event.target.value)}><option value="ios">iOS</option><option value="android">Android</option></select></div>
-            {os === 'ios' && <div className="field"><label>App hỗ trợ MITM</label><select className="input" multiple value={mitmApps} onChange={(event) => setMitmApps([...event.target.selectedOptions].map((option) => option.value))} style={{ minHeight: 98 }}><option value="locket">Locket</option><option value="youtube">YouTube</option><option value="spotify">Spotify</option><option value="soundcloud">SoundCloud</option><option value="duolingo">Duolingo</option><option value="alight_motion">Alight Motion</option><option value="picsart">Picsart</option><option value="truecaller">Truecaller</option><option value="wink">Wink</option></select><small style={{ color: 'var(--muted)' }}>Giữ Ctrl/⌘ để chọn nhiều ứng dụng.</small></div>}
+            {os === 'ios' && <div className="field">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                <label style={{ margin: 0 }}>App hỗ trợ MITM</label>
+                <button type="button" className="btn" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setMitmApps(mitmApps.length === MITM_APP_OPTIONS.length ? [] : MITM_APP_OPTIONS.map(([value]) => value))}>
+                  {mitmApps.length === MITM_APP_OPTIONS.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                </button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+                {MITM_APP_OPTIONS.map(([value, label]) => <label key={value} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 9, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={mitmApps.includes(value)} onChange={(event) => setMitmApps((current) => event.target.checked ? [...new Set([...current, value])] : current.filter((item) => item !== value))} />
+                  {label}
+                </label>)}
+              </div>
+              <small style={{ color: 'var(--muted)' }}>Đã chọn {mitmApps.length} ứng dụng.</small>
+            </div>}
             <div className="field"><label>Ghi chú</label><textarea className="input" rows={3} maxLength={500} value={activationNote} onChange={(event) => setActivationNote(event.target.value)} placeholder="Ghi chú nội bộ hoặc hướng dẫn cho khách" /></div>
             <div className="alert" style={{ color: 'var(--muted)', fontSize: 13 }}>Cần: <strong style={{ color: 'var(--text)' }}>{selectedPackage?.creditCost || 0} lượt</strong> · Số dư: <strong style={{ color: 'var(--text)' }}>{creditBalance} lượt</strong> · Giá khách: <strong style={{ color: 'var(--text)' }}>{formatVnd(selectedPackage?.retailPrice || 0)}</strong></div>
             <button className="btn btn-gold" type="submit" style={{ width: '100%' }} disabled={busy || !packages.length}>{busy ? 'Đang kích hoạt...' : 'Kích hoạt tài khoản'}</button>

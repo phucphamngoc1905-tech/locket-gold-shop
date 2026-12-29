@@ -1171,7 +1171,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
       )}
 
       {tab === 'collaborators' && principal.role === 'admin' && (
-        <div className="layout-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))' }}>
+        <div className="layout-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', alignItems: 'start' }}>
           <form className="card" onSubmit={createNewCollaborator}>
             <h2 className="section-title"><UserPlus size={17} color="#ffd266" /> Thêm cộng tác viên</h2>
             <p style={{ marginTop: -4, color: 'var(--muted)', fontSize: 13 }}>
@@ -1215,29 +1215,33 @@ export default function AdminDashboard({ mode = 'admin' }) {
                 {collaborators.map((collaborator) => {
                   const draft = collaboratorEdits[collaborator.id] || { displayName: collaborator.displayName, active: collaborator.active, permissions: collaborator.permissions || [] };
                   return (
-                    <section key={collaborator.id} style={{ border: '1px solid var(--border)', borderRadius: 12, padding: 14 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
-                        <div><strong>{collaborator.displayName}</strong><div style={{ color: 'var(--muted)', fontSize: 12 }}>Mã tài khoản: {collaborator.id} · Số dư: {collaborator.creditBalance || 0} lượt · Đăng nhập gần nhất: {collaborator.lastLoginAt ? new Date(collaborator.lastLoginAt).toLocaleString('vi-VN') : 'Chưa đăng nhập'}</div></div>
-                        <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}><input type="checkbox" checked={Boolean(draft.active)} onChange={(e) => updateCollaboratorDraft(collaborator.id, { active: e.target.checked })} /> Tài khoản đang hoạt động</label>
-                      </div>
-                      <div className="field">
-                        <label>Tên hiển thị</label>
-                        <input className="input" maxLength={80} value={draft.displayName || ''} onChange={(e) => updateCollaboratorDraft(collaborator.id, { displayName: e.target.value })} />
-                      </div>
-                      <div className="field">
-                        <label>Quyền truy cập</label>
-                        <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>
-                          {COLLABORATOR_PERMISSION_OPTIONS.map((option) => (
-                            <label key={option.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 9, cursor: 'pointer' }}>
-                              <input type="checkbox" checked={(draft.permissions || []).includes(option.id)} onChange={() => toggleCollaboratorPermission(collaborator.id, option.id)} style={{ marginTop: 3 }} />
-                              <span><strong>{option.label}</strong><span style={{ display: 'block', color: 'var(--muted)', fontSize: 12 }}>{option.description}</span></span>
-                            </label>
-                          ))}
+                    <details key={collaborator.id} style={{ border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden' }}>
+                      <summary style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, padding: 13, cursor: 'pointer', background: 'var(--bg-soft)' }}>
+                        <div><strong>{collaborator.displayName}</strong><div style={{ color: 'var(--muted)', fontSize: 12 }}>Số dư: {collaborator.creditBalance || 0} lượt · Mã: {collaborator.id}</div></div>
+                        <span className={`status-badge ${collaborator.active ? 'status-activated' : 'status-cancelled'}`}>{collaborator.active ? 'Đang hoạt động' : 'Đã khóa'}</span>
+                      </summary>
+                      <div style={{ padding: 14, borderTop: '1px solid var(--border)' }}>
+                        <div style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 12 }}>Đăng nhập gần nhất: {collaborator.lastLoginAt ? new Date(collaborator.lastLoginAt).toLocaleString('vi-VN') : 'Chưa đăng nhập'}</div>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', marginBottom: 14 }}><input type="checkbox" checked={Boolean(draft.active)} onChange={(e) => updateCollaboratorDraft(collaborator.id, { active: e.target.checked })} /> Tài khoản đang hoạt động</label>
+                        <div className="field">
+                          <label>Tên hiển thị</label>
+                          <input className="input" maxLength={80} value={draft.displayName || ''} onChange={(e) => updateCollaboratorDraft(collaborator.id, { displayName: e.target.value })} />
                         </div>
+                        <div className="field">
+                          <label>Quyền truy cập</label>
+                          <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>
+                            {COLLABORATOR_PERMISSION_OPTIONS.map((option) => (
+                              <label key={option.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 9, cursor: 'pointer' }}>
+                                <input type="checkbox" checked={(draft.permissions || []).includes(option.id)} onChange={() => toggleCollaboratorPermission(collaborator.id, option.id)} style={{ marginTop: 3 }} />
+                                <span><strong>{option.label}</strong><span style={{ display: 'block', color: 'var(--muted)', fontSize: 12 }}>{option.description}</span></span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                        <button type="button" className="btn btn-gold" disabled={busyCode === collaborator.id} onClick={() => saveCollaborator(collaborator.id)}><Save size={14} /> {busyCode === collaborator.id ? 'Đang lưu...' : 'Lưu quyền & tài khoản'}</button>
+                        <button type="button" className="btn" style={{ marginLeft: 8 }} disabled={busyCode === collaborator.id} onClick={() => rotateCollaboratorCode(collaborator)}><RefreshCw size={14} /> Tạo mã truy cập mới</button>
                       </div>
-                      <button type="button" className="btn btn-gold" disabled={busyCode === collaborator.id} onClick={() => saveCollaborator(collaborator.id)}><Save size={14} /> {busyCode === collaborator.id ? 'Đang lưu...' : 'Lưu quyền & tài khoản'}</button>
-                      <button type="button" className="btn" style={{ marginLeft: 8 }} disabled={busyCode === collaborator.id} onClick={() => rotateCollaboratorCode(collaborator)}><RefreshCw size={14} /> Tạo mã truy cập mới</button>
-                    </section>
+                    </details>
                   );
                 })}
               </div>
