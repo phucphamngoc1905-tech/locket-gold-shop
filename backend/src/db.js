@@ -6,18 +6,22 @@ const { Pool } = pg;
 let pool = null;
 let initialized = false;
 
-function buildPoolConfig(databaseUrl) {
-  const isLocal =
-    databaseUrl.includes('localhost') ||
-    databaseUrl.includes('127.0.0.1') ||
-    databaseUrl.includes('sslmode=disable');
+export function buildPoolConfig(databaseUrl) {
+  const connectionUrl = new URL(databaseUrl);
+  const host = connectionUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const isLocal = ['localhost', '127.0.0.1', '::1'].includes(host);
+  const sslMode = String(connectionUrl.searchParams.get('sslmode') || '').toLowerCase();
+  if (!isLocal && ['disable', 'allow', 'prefer', 'no-verify'].includes(sslMode)) {
+    throw new Error('Kết nối PostgreSQL từ xa phải xác minh chứng chỉ TLS; bỏ sslmode không an toàn khỏi DATABASE_URL.');
+  }
+  if (!isLocal) connectionUrl.searchParams.delete('sslmode');
 
   return {
-    connectionString: databaseUrl,
+    connectionString: connectionUrl.toString(),
     max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-    ...(isLocal ? {} : { ssl: { rejectUnauthorized: false } }),
+    ...(isLocal ? {} : { ssl: { rejectUnauthorized: true } }),
   };
 }
 
@@ -69,16 +73,6 @@ ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS credit_balance INTEGER 
 ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS price_overrides JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS customization JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_admin_collaborators_active ON admin_collaborators(active);
-ALTER TABLE admin_collaborators ENABLE ROW LEVEL SECURITY;
-DO $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-    EXECUTE 'REVOKE ALL ON TABLE admin_collaborators FROM anon';
-  END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-    EXECUTE 'REVOKE ALL ON TABLE admin_collaborators FROM authenticated';
-  END IF;
-END $$;
 
 CREATE TABLE IF NOT EXISTS packages (
   package_id TEXT PRIMARY KEY,
@@ -151,19 +145,6 @@ CREATE TABLE IF NOT EXISTS collaborator_credit_ledger (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_collaborator_credit_ledger_owner ON collaborator_credit_ledger(collaborator_id, created_at DESC);
-ALTER TABLE collaborator_topups ENABLE ROW LEVEL SECURITY;
-ALTER TABLE collaborator_credit_ledger ENABLE ROW LEVEL SECURITY;
-DO $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-    EXECUTE 'REVOKE ALL ON TABLE collaborator_topups FROM anon';
-    EXECUTE 'REVOKE ALL ON TABLE collaborator_credit_ledger FROM anon';
-  END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-    EXECUTE 'REVOKE ALL ON TABLE collaborator_topups FROM authenticated';
-    EXECUTE 'REVOKE ALL ON TABLE collaborator_credit_ledger FROM authenticated';
-  END IF;
-END $$;
 
 ALTER TABLE packages ADD COLUMN IF NOT EXISTS cost_price INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS original_amount INTEGER NOT NULL DEFAULT 0;
@@ -212,6 +193,39 @@ CREATE TABLE IF NOT EXISTS settings (
   value JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE admin_collaborators ENABLE ROW LEVEL SECURITY;
+ALTER TABLE packages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE collaborator_topups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE collaborator_credit_ledger ENABLE ROW LEVEL SECURITY;
+ALTER TABLE coupons ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webhook_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
+REVOKE ALL PRIVILEGES ON TABLE users, admin_collaborators, packages, orders,
+  collaborator_topups, collaborator_credit_ledger, coupons, webhook_logs, settings FROM PUBLIC;
+DO $$
+DECLARE
+  role_name TEXT;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+      EXECUTE format(
+        'REVOKE ALL PRIVILEGES ON TABLE users, admin_collaborators, packages, orders, collaborator_topups, collaborator_credit_ledger, coupons, webhook_logs, settings FROM %I',
+        role_name
+      );
+    END IF;
+  END LOOP;
+  IF to_regprocedure('public.rls_auto_enable()') IS NOT NULL THEN
+    EXECUTE 'REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM PUBLIC';
+    FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM %I', role_name);
+      END IF;
+    END LOOP;
+  END IF;
+END $$;
 `;
 
 export async function initDatabase() {

@@ -99,7 +99,13 @@ export async function fetchUpstreamPackages() {
   if (!res.ok) {
     throw new Error(data?.message || data?.error || `Upstream HTTP ${res.status}`);
   }
-  return Array.isArray(data?.packages) ? data.packages : [];
+  const packages = Array.isArray(data?.packages)
+    ? data.packages
+    : Array.isArray(data?.data?.packages)
+      ? data.data.packages
+      : null;
+  if (!packages) throw new Error('Upstream không trả về danh sách gói hợp lệ.');
+  return packages;
 }
 
 /**

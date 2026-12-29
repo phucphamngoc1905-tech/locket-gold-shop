@@ -11,6 +11,7 @@ export async function sendAdminAlert({ webhookUrl, title, description, color = 0
 
   const body = isDiscord
     ? {
+        allowed_mentions: { parse: [] },
         embeds: [
           {
             title: String(title || 'Thông báo đơn hàng'),

@@ -27,13 +27,15 @@ npm run dev
 ```
 
 Cấu hình trong `backend/.env` (tham khảo `backend/.env.example`):
-- `DATABASE_URL`: Chuỗi kết nối Supabase PostgreSQL (khuyến nghị)
-- `TOKEN_SECRET`: Secret ký phiên đăng nhập khách (tùy chọn)
-- `CTV_API_KEY`: API Key CTV của bạn
+- `DATABASE_URL`: Chuỗi kết nối Supabase PostgreSQL (bắt buộc trên production)
+- `TOKEN_SECRET`: Secret ngẫu nhiên ký phiên đăng nhập, tối thiểu 32 byte (bắt buộc trên production)
+- `CTV_API_KEY`: API Key CTV của bạn (bắt buộc trên production để xác minh và kích hoạt gói)
 - `CTV_LOW_BALANCE_THRESHOLD`: Ngưỡng lượt upstream còn lại để cảnh báo Discord (mặc định 10)
-- `ADMIN_PASSWORD`: Mật khẩu đăng nhập `/admin` (hãy đổi khỏi mặc định)
+- `ADMIN_PASSWORD`: Mật khẩu đăng nhập `/admin`, tối thiểu 16 byte trên production
 - `BANK_ID`, `BANK_ACCOUNT`, `BANK_ACCOUNT_NAME`: Tài khoản nhận tiền VietQR
 - `WEBHOOK_SECRET`: API key webhook SePay để xác thực thông báo thanh toán
+
+Production sẽ dừng khởi động nếu thiếu Supabase, API key reseller hoặc hai secret quản trị. Danh sách gói bán và gói CTV được đối chiếu với `GET /api/v1/packages` của upstream; nếu không xác minh được hoặc mã gói không khớp, shop tạm dừng nhận đơn và CTV không thể kích hoạt gói đó.
 
 ### 2. Chạy Frontend (cổng 5173)
 

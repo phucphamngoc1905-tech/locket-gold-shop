@@ -127,12 +127,26 @@ export default function CollaboratorPortal() {
       for (let index = 0; index < results.length; index += 1) {
         const key = jobs[index][0];
         const result = results[index];
-        if (result.status !== 'fulfilled') continue;
+        if (result.status !== 'fulfilled') {
+          if (key === 'packages') {
+            setPackages([]);
+            setPackageId('');
+            setMessage({ type: 'error', text: result.reason?.message || 'Không thể xác minh danh sách gói upstream.' });
+          }
+          continue;
+        }
         const data = result.value;
         if (key === 'dashboard') setDashboard(data);
         if (key === 'packages') {
-          setPackages(data.packages || []);
+          const availablePackages = Array.isArray(data.packages) ? data.packages : [];
+          setPackages(availablePackages);
+          setPackageId((current) => availablePackages.some((pkg) => pkg.packageId === current)
+            ? current
+            : (availablePackages[0]?.packageId || ''));
           setRecentActivations(data.recentActivations || []);
+          if (!availablePackages.length) {
+            setMessage({ type: 'error', text: 'Hiện chưa có gói nào được xác minh là khả dụng trên hệ thống nâng cấp.' });
+          }
         }
         if (key === 'customers') setCustomers(data.customers || []);
         if (key === 'topups') setTopups(data.topups || []);
@@ -212,6 +226,13 @@ export default function CollaboratorPortal() {
 
   async function activate(event) {
     event.preventDefault();
+    const selectedPackageId = packages.some((pkg) => pkg.packageId === packageId)
+      ? packageId
+      : packages[0]?.packageId;
+    if (!selectedPackageId) {
+      setMessage({ type: 'error', text: 'Chưa có gói nào được xác minh khả dụng để kích hoạt.' });
+      return;
+    }
     if (!profile?.valid) {
       setMessage({ type: 'error', text: 'Hãy kiểm tra tài khoản Locket trước khi kích hoạt.' });
       return;
@@ -219,7 +240,7 @@ export default function CollaboratorPortal() {
     setBusy(true);
     setMessage({ type: '', text: '' });
     try {
-      const result = await api.ctvActivate(token, { locketInput: username, packageId, os, mitmApps: os === 'ios' ? mitmApps : [], note: activationNote });
+      const result = await api.ctvActivate(token, { locketInput: username, packageId: selectedPackageId, os, mitmApps: os === 'ios' ? mitmApps : [], note: activationNote });
       setRecentActivations((items) => [result.order, ...items]);
       setMessage({ type: 'success', text: `Đã kích hoạt @${result.order.username}. Đã dùng ${result.creditCost} lượt.` });
       setActivationNote('');
