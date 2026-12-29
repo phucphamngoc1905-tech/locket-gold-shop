@@ -31,6 +31,24 @@ const MITM_APP_OPTIONS = [
   ['wink', 'Wink'],
 ];
 
+const TOPUP_PRICE_TIERS = [
+  ['1–9 lượt', 5000],
+  ['10–29 lượt', 4500],
+  ['30–49 lượt', 4000],
+  ['50–69 lượt', 3500],
+  ['70–99 lượt', 3000],
+  ['100 lượt trở lên', 2500],
+];
+
+function topupUnitPrice(credits) {
+  if (credits >= 100) return 2500;
+  if (credits >= 70) return 3000;
+  if (credits >= 50) return 3500;
+  if (credits >= 30) return 4000;
+  if (credits >= 10) return 4500;
+  return 5000;
+}
+
 const EMPTY_CUSTOMIZATION = {
   caption: '', widgetTitle: '', widgetUrl: '', widgetPlacement: 'bottom', filterSort: 'newest',
   stickerNotes: '', photoboothNotes: '', notificationText: '',
@@ -357,7 +375,7 @@ export default function CollaboratorPortal() {
           <form onSubmit={activate}>
             <div className="field"><label>Link hoặc username Locket</label><div style={{ display: 'flex', gap: 8 }}><input className="input" required style={inputStyle} value={username} onChange={(event) => { setUsername(event.target.value); setProfile(null); }} placeholder="https://locket.cam/username" /><button className="btn" type="button" onClick={checkProfile} disabled={busy}><Search size={15} /> Kiểm tra</button></div></div>
             {profile?.valid && <div className="alert alert-success" style={{ display: 'flex', alignItems: 'center', gap: 9 }}>{profile.avatarUrl && <img src={profile.avatarUrl} alt="" style={{ width: 34, height: 34, borderRadius: 99 }} />}<span><strong>@{profile.username}</strong><small style={{ display: 'block' }}>Tài khoản Locket đã được kiểm tra</small></span></div>}
-            <div className="field"><label>Gói</label><select className="input" required value={packageId || packages[0]?.packageId || ''} onChange={(event) => setPackageId(event.target.value)}>{packages.map((pkg) => <option key={pkg.packageId} value={pkg.packageId}>{pkg.name} · {pkg.creditCost} lượt · {formatVnd(pkg.retailPrice)}</option>)}</select></div>
+            <div className="field"><label>Gói</label><select className="input" required value={packageId || packages[0]?.packageId || ''} onChange={(event) => setPackageId(event.target.value)}>{packages.map((pkg) => <option key={pkg.packageId} value={pkg.packageId}>{pkg.name} · {pkg.creditCost} lượt</option>)}</select></div>
             <div className="field"><label>Hệ điều hành</label><select className="input" value={os} onChange={(event) => setOs(event.target.value)}><option value="ios">iOS</option><option value="android">Android</option></select></div>
             {os === 'ios' && <div className="field">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 8 }}>
@@ -375,7 +393,7 @@ export default function CollaboratorPortal() {
               <small style={{ color: 'var(--muted)' }}>Đã chọn {mitmApps.length} ứng dụng.</small>
             </div>}
             <div className="field"><label>Ghi chú</label><textarea className="input" rows={3} maxLength={500} value={activationNote} onChange={(event) => setActivationNote(event.target.value)} placeholder="Ghi chú nội bộ hoặc hướng dẫn cho khách" /></div>
-            <div className="alert" style={{ color: 'var(--muted)', fontSize: 13 }}>Cần: <strong style={{ color: 'var(--text)' }}>{selectedPackage?.creditCost || 0} lượt</strong> · Số dư: <strong style={{ color: 'var(--text)' }}>{creditBalance} lượt</strong> · Giá khách: <strong style={{ color: 'var(--text)' }}>{formatVnd(selectedPackage?.retailPrice || 0)}</strong></div>
+            <div className="alert" style={{ color: 'var(--muted)', fontSize: 13 }}>Số lượt cần để nâng cấp khách: <strong style={{ color: 'var(--text)' }}>{selectedPackage?.creditCost || 0} lượt</strong></div>
             <button className="btn btn-gold" type="submit" style={{ width: '100%' }} disabled={busy || !packages.length}>{busy ? 'Đang kích hoạt...' : 'Kích hoạt tài khoản'}</button>
           </form>
         </Panel>
@@ -396,10 +414,11 @@ export default function CollaboratorPortal() {
       </Panel>}
 
       {tab === 'topup' && permissionSet.has('ctv.topup') && <div className="layout-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', alignItems: 'start' }}>
-        <Panel title="Nạp lượt qua QR / SePay" subtitle="Webhook SePay tự cộng lượt vào tài khoản CTV sau khi nhận thanh toán.">
+        <Panel title="Nạp lượt qua QR / SePay" subtitle="Đơn giá tính theo tổng lượt trong một lần nạp. Webhook SePay tự cộng lượt sau khi nhận thanh toán.">
+          <div className="table-wrap" style={{ marginBottom: 16 }}><table className="data-table"><thead><tr><th>Số lượt nạp một lần</th><th>Đơn giá mỗi lượt</th></tr></thead><tbody>{TOPUP_PRICE_TIERS.map(([range, price]) => <tr key={range}><td>{range}</td><td>{formatVnd(price)}</td></tr>)}</tbody></table></div>
           <form onSubmit={createTopup}>
             <div className="field"><label>Số lượt</label><input className="input" type="number" min="1" max="10000" required value={topupCredits} onChange={(event) => setTopupCredits(event.target.value)} /></div>
-            <div style={{ display: 'grid', gap: 7, padding: 13, borderRadius: 10, background: 'var(--bg-soft)', marginBottom: 14, fontSize: 13 }}><span>Đơn giá theo bậc: <strong>{formatVnd(Number(topupCredits) >= 100 ? 2500 : Number(topupCredits) >= 70 ? 3000 : Number(topupCredits) >= 50 ? 3500 : Number(topupCredits) >= 30 ? 4000 : Number(topupCredits) >= 10 ? 4500 : 5000)} / lượt</strong></span><span>Tổng thanh toán: <strong style={{ color: 'var(--gold-strong)', fontSize: 17 }}>{formatVnd(Number(topupCredits) * (Number(topupCredits) >= 100 ? 2500 : Number(topupCredits) >= 70 ? 3000 : Number(topupCredits) >= 50 ? 3500 : Number(topupCredits) >= 30 ? 4000 : Number(topupCredits) >= 10 ? 4500 : 5000))}</strong></span></div>
+            <div style={{ display: 'grid', gap: 7, padding: 13, borderRadius: 10, background: 'var(--bg-soft)', marginBottom: 14, fontSize: 13 }}><span>Đơn giá theo bậc: <strong>{formatVnd(topupUnitPrice(Number(topupCredits)))} / lượt</strong></span><span>Tổng thanh toán: <strong style={{ color: 'var(--gold-strong)', fontSize: 17 }}>{formatVnd(Number(topupCredits) * topupUnitPrice(Number(topupCredits)))}</strong></span></div>
             <button className="btn btn-gold" type="submit" disabled={busy} style={{ width: '100%' }}>Tạo mã nạp</button>
           </form>
           {payment && <div style={{ marginTop: 16, padding: 14, border: '1px solid var(--border)', borderRadius: 12, textAlign: 'center' }}><strong>Mã chuyển khoản: <span className="mono">{payment.topup.orderCode}</span></strong>{payment.qrUrl && <img src={payment.qrUrl} alt="QR thanh toán" style={{ display: 'block', width: 230, maxWidth: '100%', margin: '12px auto', borderRadius: 10 }} />}<p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 0 }}>Quét QR hoặc chuyển đúng số tiền, giữ nguyên nội dung để SePay đối soát và tự cộng lượt.</p></div>}
