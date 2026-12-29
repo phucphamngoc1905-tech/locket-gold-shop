@@ -21,7 +21,14 @@ export function buildPoolConfig(databaseUrl) {
     max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-    ...(isLocal ? {} : { ssl: { rejectUnauthorized: true } }),
+    ...(isLocal
+      ? {}
+      : {
+          ssl: {
+            rejectUnauthorized: true,
+            ...(config.databaseSslCa ? { ca: config.databaseSslCa } : {}),
+          },
+        }),
   };
 }
 

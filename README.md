@@ -28,6 +28,7 @@ npm run dev
 
 Cấu hình trong `backend/.env` (tham khảo `backend/.env.example`):
 - `DATABASE_URL`: Chuỗi kết nối Supabase PostgreSQL (bắt buộc trên production)
+- `DATABASE_SSL_CA`: Nội dung PEM root certificate Supabase để xác minh TLS khi PostgreSQL báo lỗi chứng chỉ tự ký
 - `TOKEN_SECRET`: Secret ngẫu nhiên ký phiên đăng nhập, tối thiểu 32 byte (bắt buộc trên production)
 - `CTV_API_KEY`: API Key CTV của bạn (bắt buộc trên production để xác minh và kích hoạt gói)
 - `CTV_LOW_BALANCE_THRESHOLD`: Ngưỡng lượt upstream còn lại để cảnh báo Discord (mặc định 10)

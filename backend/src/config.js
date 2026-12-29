@@ -5,6 +5,7 @@ dotenv.config();
 export const config = {
   port: Number(process.env.PORT || 4000),
   databaseUrl: process.env.DATABASE_URL || '',
+  databaseSslCa: process.env.DATABASE_SSL_CA || '',
   tokenSecret: process.env.TOKEN_SECRET || '',
   frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173',
   ctvBaseUrl: (process.env.CTV_BASE_URL || 'https://triutheis.id.vn').replace(/\/$/, ''),
