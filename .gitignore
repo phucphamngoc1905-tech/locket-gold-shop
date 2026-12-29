@@ -2,6 +2,7 @@ node_modules/
 dist/
 .env
 backend/.env
+backend/data/*.json
 backend/data/orders.json
 backend/data/settings.json
 backend/data/packages.json

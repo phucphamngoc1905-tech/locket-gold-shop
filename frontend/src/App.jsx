@@ -313,11 +313,13 @@ export default function App() {
                   </div>
 
                   <div className="field">
-                    <label>Mật khẩu (tối thiểu 6 ký tự)</label>
+                    <label>Mật khẩu{authModal === 'register' ? ' (tối thiểu 10 ký tự)' : ''}</label>
                     <input
                       type="password"
                       className="input"
                       required
+                      minLength={authModal === 'register' ? 10 : undefined}
+                      autoComplete={authModal === 'register' ? 'new-password' : 'current-password'}
                       placeholder="••••••••"
                       value={pwInput}
                       onChange={(e) => setPwInput(e.target.value)}

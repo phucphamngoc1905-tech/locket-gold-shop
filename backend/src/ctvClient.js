@@ -97,9 +97,18 @@ export async function fetchUpstreamPackages() {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.message || data?.error || `Upstream HTTP ${res.status}`);
+    const error = new Error(data?.message || data?.error || data?.detail || `Upstream HTTP ${res.status}`);
+    error.status = res.status;
+    error.payload = data;
+    throw error;
   }
-  return Array.isArray(data?.packages) ? data.packages : [];
+  const packages = Array.isArray(data?.packages)
+    ? data.packages
+    : Array.isArray(data?.data?.packages)
+      ? data.data.packages
+      : null;
+  if (!packages) throw new Error('Upstream không trả về danh sách gói hợp lệ.');
+  return packages;
 }
 
 /**
@@ -126,7 +135,7 @@ export async function activateLocketGold({ username, packageId, note = '' }) {
   }
 
   if (!res.ok || data?.success === false || data?.error) {
-    const errMsg = data?.message || data?.error || `Lỗi từ hệ thống CTV (HTTP ${res.status})`;
+    const errMsg = data?.message || data?.error || data?.detail || `Lỗi từ hệ thống reseller (HTTP ${res.status})`;
     const err = new Error(errMsg);
     err.status = res.status;
     err.payload = data;

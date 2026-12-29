@@ -12,7 +12,7 @@ export const config = {
   upstreamLowBalanceThreshold: Number.isFinite(Number(process.env.CTV_LOW_BALANCE_THRESHOLD || 10))
     ? Math.max(0, Number(process.env.CTV_LOW_BALANCE_THRESHOLD || 10))
     : 10,
-  adminPassword: process.env.ADMIN_PASSWORD || 'admin123',
+  adminPassword: process.env.ADMIN_PASSWORD || (process.env.NODE_ENV === 'production' ? '' : 'admin123'),
   bank: {
     id: process.env.BANK_ID || 'MB',
     account: process.env.BANK_ACCOUNT || '',

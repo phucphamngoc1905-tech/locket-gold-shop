@@ -416,13 +416,17 @@ export async function changeCollaboratorCredits({ collaboratorId, delta, reason,
 
 export async function completeCollaboratorTopup(orderCode, amount, provider = 'payment') {
   const normalized = String(orderCode || '').trim().toUpperCase();
+  const receivedAmount = Number(amount);
+  if (!Number.isFinite(receivedAmount) || receivedAmount <= 0) {
+    return { ok: false, reason: 'Invalid payment amount', topup: null };
+  }
   if (isDatabaseConfigured()) {
     const client = await getPool().connect();
     try {
       await client.query('BEGIN');
       const { rows } = await client.query('SELECT * FROM collaborator_topups WHERE order_code = $1 FOR UPDATE', [normalized]);
       const row = rows[0];
-      if (!row || Number(amount) < Number(row.amount)) {
+      if (!row || receivedAmount < Number(row.amount)) {
         await client.query('ROLLBACK');
         return { ok: false, reason: row ? 'Insufficient amount' : 'Topup not found', topup: row ? mapCollaboratorTopupRow(row) : null };
       }
@@ -451,7 +455,7 @@ export async function completeCollaboratorTopup(orderCode, amount, provider = 'p
     }
   }
   const topup = await findCollaboratorTopupByCode(normalized);
-  if (!topup || Number(amount) < Number(topup.amount)) return { ok: false, reason: topup ? 'Insufficient amount' : 'Topup not found', topup };
+  if (!topup || receivedAmount < Number(topup.amount)) return { ok: false, reason: topup ? 'Insufficient amount' : 'Topup not found', topup };
   if (topup.status === 'paid') return { ok: true, duplicate: true, topup };
   await changeCollaboratorCredits({ collaboratorId: topup.collaboratorId, delta: topup.credits, reason: `Nạp lượt qua ${provider}`, referenceId: `topup:${normalized}` });
   const updated = await updateCollaboratorTopup(normalized, { status: 'paid', paidAt: new Date().toISOString() });

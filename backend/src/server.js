@@ -49,6 +49,7 @@ import {
   lookupLocketProfile,
   normalizeLocketUsername,
 } from './ctvClient.js';
+import { filterAvailablePackages, getUpstreamPackageId } from './packageAvailability.js';
 
 const app = express();
 
@@ -156,7 +157,7 @@ function safeEqual(a, b) {
 }
 
 function generateOrderCode() {
-  return `LG${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  return `LG${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
 }
 
 function formatVndServer(val) {
@@ -172,6 +173,8 @@ const TOKEN_SECRET =
 
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const UPSTREAM_PACKAGE_CACHE_TTL_MS = 15 * 1000;
+let upstreamPackageCache = null;
 const COLLABORATOR_PERMISSIONS = new Set([
   'ctv.overview',
   'ctv.activate',
@@ -183,6 +186,50 @@ const COLLABORATOR_PERMISSIONS = new Set([
   'ctv.api',
   'ctv.account',
 ]);
+
+async function getUpstreamPackageIds() {
+  if (upstreamPackageCache && upstreamPackageCache.expiresAt > Date.now()) {
+    return upstreamPackageCache.ids;
+  }
+  const upstreamPackages = await fetchUpstreamPackages();
+  const ids = new Set(upstreamPackages.map(getUpstreamPackageId).filter(Boolean));
+  upstreamPackageCache = { ids, expiresAt: Date.now() + UPSTREAM_PACKAGE_CACHE_TTL_MS };
+  return ids;
+}
+
+async function getVerifiedRetailPackages() {
+  const [packages, upstreamIds] = await Promise.all([
+    getRetailPackages(),
+    getUpstreamPackageIds(),
+  ]);
+  return filterAvailablePackages(packages, upstreamIds);
+}
+
+function upstreamPackageCheckMessage(error) {
+  const status = Number(error?.status || 0);
+  const detail = String(error?.message || '').trim().slice(0, 180);
+  if (status === 401 || status === 403) {
+    return `Reseller từ chối phiên CTV/API key (HTTP ${status}): ${detail || 'hãy kiểm tra CTV_API_KEY.'}`;
+  }
+  if (detail.includes('Thiếu cấu hình CTV_API_KEY')) return detail;
+  return `Không thể kiểm tra danh sách gói upstream${status ? ` (HTTP ${status})` : ''}${detail ? `: ${detail}` : '.'}`;
+}
+
+async function ensureUpstreamPackageAvailable(packageId) {
+  let upstreamIds;
+  try {
+    upstreamIds = await getUpstreamPackageIds();
+  } catch (cause) {
+    const error = new Error(upstreamPackageCheckMessage(cause));
+    error.status = 503;
+    throw error;
+  }
+  if (!upstreamIds.has(String(packageId || '').trim())) {
+    const error = new Error('Gói này hiện không có trong danh sách gói khả dụng của hệ thống nâng cấp.');
+    error.status = 409;
+    throw error;
+  }
+}
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
@@ -281,13 +328,6 @@ function requireAdmin(req, res, next) {
   if (bearer && verifyAdminToken(bearer)) {
     return next();
   }
-
-  // Hỗ trợ header x-admin-password cho script/CLI
-  const headerPw = req.headers['x-admin-password'] || bearer;
-  if (headerPw && safeEqual(headerPw, config.adminPassword)) {
-    return next();
-  }
-
   return res.status(401).json({ error: 'Phiên quản trị hết hạn hoặc sai mật khẩu.' });
 }
 
@@ -317,16 +357,23 @@ function publicCollaborator(collaborator) {
   };
 }
 
+function publicCustomerOrder(order) {
+  if (!order) return order;
+  const {
+    costPrice: _costPrice,
+    userId: _userId,
+    collaboratorId: _collaboratorId,
+    creditCost: _creditCost,
+    ...safeOrder
+  } = order;
+  return safeOrder;
+}
+
 async function resolveAdminPrincipal(req) {
   const bearer = req.headers.authorization?.startsWith('Bearer ')
     ? req.headers.authorization.slice(7).trim()
     : '';
   if (bearer && verifyAdminToken(bearer)) {
-    return { role: 'admin', displayName: 'Admin', permissions: ['*'] };
-  }
-
-  const headerPw = req.headers['x-admin-password'] || bearer;
-  if (headerPw && safeEqual(headerPw, config.adminPassword)) {
     return { role: 'admin', displayName: 'Admin', permissions: ['*'] };
   }
 
@@ -564,8 +611,8 @@ app.post(
     if (cleanId.length < 4) {
       return res.status(400).json({ error: 'Vui lòng nhập Email hoặc Số điện thoại hợp lệ.' });
     }
-    if (cleanPw.length < 6) {
-      return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 6 ký tự.' });
+    if (cleanPw.length < 10) {
+      return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 10 ký tự.' });
     }
     if (await findUserByIdentifier(cleanId)) {
       return res.status(409).json({ error: 'Email hoặc SĐT này đã được đăng ký.' });
@@ -738,7 +785,7 @@ app.get(
     const orders = await getOrdersByUserId(user.id);
     return res.json({
       user: { id: user.id, name: user.name, identifier: user.identifier },
-      orders,
+      orders: orders.map(publicCustomerOrder),
     });
   })
 );
@@ -759,18 +806,23 @@ app.get(
 app.get(
   '/api/packages',
   asyncHandler(async (_req, res) => {
-    const localPackages = (await getRetailPackages())
-      .filter((p) => p.active)
-      .map(({ costPrice: _hidden, ...pub }) => pub);
     try {
-      const upstream = await fetchUpstreamPackages();
-      const upstreamIds = new Set(upstream.map((p) => p.packageId));
-      const merged = localPackages.filter(
-        (p) => upstreamIds.size === 0 || upstreamIds.has(p.packageId)
-      );
-      return res.json({ packages: merged, synced: true });
+      const packages = (await getVerifiedRetailPackages())
+        .map(({ costPrice: _hidden, ...pub }) => pub);
+      if (!packages.length) {
+        return res.status(503).json({
+          packages: [],
+          synced: true,
+          error: 'Chưa có gói shop nào khớp với danh sách gói upstream; shop tạm dừng nhận đơn cho tới khi đồng bộ mã gói.',
+        });
+      }
+      return res.json({ packages, synced: true });
     } catch {
-      return res.json({ packages: localPackages, synced: false });
+      return res.status(503).json({
+        packages: [],
+        synced: false,
+        error: 'Chưa thể xác minh gói với hệ thống nâng cấp. Shop tạm dừng nhận đơn để tránh thu tiền cho gói không khả dụng.',
+      });
     }
   })
 );
@@ -851,6 +903,11 @@ app.post(
     const pkg = packages.find((p) => p.packageId === packageId && p.active);
     if (!pkg) {
       return res.status(400).json({ error: 'Gói Locket Gold không hợp lệ hoặc đã tạm ẩn.' });
+    }
+    try {
+      await ensureUpstreamPackageAvailable(pkg.packageId);
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.message });
     }
 
     const originalAmount = Number(pkg.price || 0);
@@ -991,16 +1048,16 @@ app.post(
             : 'Auto-activated free trial',
           paid: true,
         });
-        return res.status(201).json({ order: activated });
+        return res.status(201).json({ order: publicCustomerOrder(activated) });
       } catch (err) {
         return res.status(201).json({
-          order: await findOrderByCode(order.orderCode),
+          order: publicCustomerOrder(await findOrderByCode(order.orderCode)),
           warning: err.message,
         });
       }
     }
 
-    return res.status(201).json({ order });
+    return res.status(201).json({ order: publicCustomerOrder(order) });
   })
 );
 
@@ -1015,17 +1072,8 @@ app.get(
     }
     const authUser = await getAuthUser(req);
     const isOwner = Boolean(authUser && order.userId && authUser.id === order.userId);
-    const safeOrder = isOwner
-      ? { ...order, costPrice: undefined }
-      : {
-          ...order,
-          userId: null,
-          rawInput: '',
-          contact: order.contact ? '***' : '',
-          note: '',
-          costPrice: undefined,
-        };
-    return res.json({ order: safeOrder });
+    if (!isOwner) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+    return res.json({ order: publicCustomerOrder(order) });
   })
 );
 
@@ -1064,6 +1112,8 @@ async function processOrderActivation(order, options = {}) {
         );
       }
     }
+
+    await ensureUpstreamPackageAvailable(order.packageId);
 
     const paidAt = latest?.paidAt || (paid ? new Date().toISOString() : null);
 
@@ -1259,7 +1309,20 @@ app.get(
   ...requireCollaborator('ctv.activate'),
   asyncHandler(async (req, res) => {
     const collaborator = await findCollaboratorById(req.adminPrincipal.id);
-    const packages = (await getRetailPackages()).filter((pkg) => pkg.active).map((pkg) => ({
+    let availablePackages;
+    try {
+      availablePackages = await getVerifiedRetailPackages();
+    } catch (error) {
+      return res.status(503).json({
+        error: `${upstreamPackageCheckMessage(error)} Tạm khóa kích hoạt để tránh dùng gói lỗi.`,
+      });
+    }
+    if (!availablePackages.length) {
+      return res.status(503).json({
+        error: 'Không có gói shop nào khớp với mã gói upstream; cần đồng bộ mã gói trước khi kích hoạt.',
+      });
+    }
+    const packages = availablePackages.map(({ costPrice: _hiddenCost, ...pkg }) => ({
       ...pkg,
       retailPrice: Number(collaborator.priceOverrides?.[pkg.packageId] ?? pkg.price),
       creditCost: ctvCreditCost(pkg),
@@ -1282,6 +1345,11 @@ app.post(
     const packages = (await getRetailPackages()).filter((pkg) => pkg.active);
     const pkg = packages.find((item) => item.packageId === String(req.body?.packageId || ''));
     if (!pkg) return res.status(400).json({ error: 'Gói kích hoạt không hợp lệ.' });
+    try {
+      await ensureUpstreamPackageAvailable(pkg.packageId);
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.message });
+    }
     const collaborator = await findCollaboratorById(req.adminPrincipal.id);
     const creditCost = ctvCreditCost(pkg);
     const retailPrice = Math.max(0, Math.round(Number(collaborator.priceOverrides?.[pkg.packageId] ?? pkg.price)));
@@ -1445,7 +1513,7 @@ app.post(
     }
     const unitPrice = ctvTopupUnitPrice(credits);
     const amount = credits * unitPrice;
-    const orderCode = `CTV${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const orderCode = `CTV${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
     const settings = await getSettings();
     const expireMinutes = Math.max(5, Math.min(1440, Number(settings.orderExpireMinutes || 60)));
     const now = new Date();
@@ -1465,7 +1533,10 @@ app.get(
   ...requireCollaborator('ctv.pricing'),
   asyncHandler(async (req, res) => {
     const collaborator = await findCollaboratorById(req.adminPrincipal.id);
-    const packages = (await getRetailPackages()).map((pkg) => ({ ...pkg, retailPrice: Number(collaborator.priceOverrides?.[pkg.packageId] ?? pkg.price) }));
+    const packages = (await getRetailPackages()).map(({ costPrice: _hiddenCost, ...pkg }) => ({
+      ...pkg,
+      retailPrice: Number(collaborator.priceOverrides?.[pkg.packageId] ?? pkg.price),
+    }));
     return res.json({ packages });
   })
 );
@@ -1949,15 +2020,31 @@ app.put(
     }
 
     const { name, badge, price, originalPrice, costPrice, active } = req.body || {};
-    packages[idx] = {
-      ...packages[idx],
-      ...(name !== undefined ? { name: String(name) } : {}),
-      ...(badge !== undefined ? { badge: String(badge) } : {}),
-      ...(price !== undefined ? { price: Math.max(0, Number(price)) } : {}),
-      ...(originalPrice !== undefined ? { originalPrice: Math.max(0, Number(originalPrice)) } : {}),
-      ...(costPrice !== undefined ? { costPrice: Math.max(0, Number(costPrice)) } : {}),
-      ...(active !== undefined ? { active: Boolean(active) } : {}),
-    };
+    const patch = {};
+    if (name !== undefined) {
+      const value = String(name || '').trim();
+      if (!value || value.length > 120) return res.status(400).json({ error: 'Tên gói phải có 1–120 ký tự.' });
+      patch.name = value;
+    }
+    if (badge !== undefined) {
+      const value = String(badge || '').trim();
+      if (value.length > 50) return res.status(400).json({ error: 'Nhãn gói tối đa 50 ký tự.' });
+      patch.badge = value;
+    }
+    for (const [field, value] of Object.entries({ price, originalPrice, costPrice })) {
+      if (value === undefined) continue;
+      const amount = Number(value);
+      if (!Number.isSafeInteger(amount) || amount < 0 || amount > 100000000) {
+        return res.status(400).json({ error: `Giá trị ${field} không hợp lệ.` });
+      }
+      patch[field] = amount;
+    }
+    if (active !== undefined) {
+      if (typeof active !== 'boolean') return res.status(400).json({ error: 'Trạng thái gói không hợp lệ.' });
+      patch.active = active;
+    }
+    if (!Object.keys(patch).length) return res.status(400).json({ error: 'Không có thay đổi hợp lệ để lưu.' });
+    packages[idx] = { ...packages[idx], ...patch };
 
     await saveRetailPackages(packages);
     return res.json({ package: packages[idx] });
@@ -2119,23 +2206,23 @@ app.post(
   asyncHandler(async (req, res) => {
     const settings = await getSettings();
     const expectedSecret = settings.webhookSecret || config.webhookSecret || '';
-    if (expectedSecret) {
-      const authHeader = String(req.headers.authorization || '');
-      const apiKeyToken = authHeader.startsWith('Apikey ') ? authHeader.slice(7).trim() : '';
-      const provided =
-        req.headers['x-webhook-secret'] ||
-        req.headers['secure-token'] ||
-        apiKeyToken ||
-        req.query.secret;
-      if (!provided || !safeEqual(provided, expectedSecret)) {
-        await addWebhookLog({
-          provider: 'bank',
-          status: 'rejected',
-          message: 'Invalid webhook secret',
-          payload: summarizePayload(req.body),
-        });
-        return res.status(401).json({ error: 'Invalid webhook secret' });
-      }
+    if (!expectedSecret) {
+      return res.status(503).json({ error: 'Webhook thanh toán chưa được cấu hình secret.' });
+    }
+    const authHeader = String(req.headers.authorization || '');
+    const apiKeyToken = authHeader.startsWith('Apikey ') ? authHeader.slice(7).trim() : '';
+    const provided =
+      req.headers['x-webhook-secret'] ||
+      req.headers['secure-token'] ||
+      apiKeyToken;
+    if (!provided || !safeEqual(provided, expectedSecret)) {
+      await addWebhookLog({
+        provider: 'bank',
+        status: 'rejected',
+        message: 'Invalid webhook secret',
+        payload: summarizePayload(req.body),
+      });
+      return res.status(401).json({ error: 'Invalid webhook secret' });
     }
 
     const txList = Array.isArray(req.body?.data) ? req.body.data : [req.body || {}];
@@ -2179,7 +2266,7 @@ app.post(
       }
 
       const amount = Number(tx.transferAmount ?? tx.amount ?? 0) || parseAmountFromBankText(rawText);
-      const match = upperText.match(/\b(?:LG[A-F0-9]{6}|CTV[A-F0-9]{6})\b/);
+      const match = upperText.match(/\b(?:LG[A-F0-9]{6,16}|CTV[A-F0-9]{6,16})\b/);
       if (!match) {
         await addWebhookLog({
           provider,
@@ -2225,13 +2312,13 @@ app.post(
         continue;
       }
 
-      if (amount < order.amount) {
+      if (!Number.isFinite(amount) || amount <= 0 || amount < order.amount) {
         await addWebhookLog({
           provider,
           orderCode: order.orderCode,
           amount,
           status: 'ignored',
-          message: `Insufficient transfer amount (${amount} < ${order.amount})`,
+          message: `Invalid or insufficient transfer amount (${amount} < ${order.amount})`,
           payload: summarizePayload(tx),
         });
         results.push({
@@ -2301,12 +2388,29 @@ app.use((err, _req, res, _next) => {
   return res.status(500).json({ error: 'Lỗi máy chủ nội bộ. Vui lòng thử lại sau.' });
 });
 
+function validateProductionConfig() {
+  if (process.env.NODE_ENV !== 'production') return;
+  const missing = [];
+  if (!config.databaseUrl) missing.push('DATABASE_URL');
+  if (!config.ctvApiKey) missing.push('CTV_API_KEY');
+  if (!config.adminPassword || Buffer.byteLength(config.adminPassword) < 16) {
+    missing.push('ADMIN_PASSWORD (tối thiểu 16 byte)');
+  }
+  if (!config.tokenSecret || Buffer.byteLength(config.tokenSecret) < 32) {
+    missing.push('TOKEN_SECRET (tối thiểu 32 byte)');
+  }
+  if (missing.length) {
+    throw new Error(`Thiếu cấu hình production an toàn: ${missing.join(', ')}.`);
+  }
+}
+
 async function start() {
   try {
+    validateProductionConfig();
     await initDatabase();
     await expireStaleOrders();
   } catch (err) {
-    console.error('[DB] Failed to initialize PostgreSQL:', err.message);
+    console.error('[STARTUP] Failed to validate configuration or initialize PostgreSQL:', err.message);
     process.exit(1);
   }
 
