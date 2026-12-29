@@ -139,7 +139,7 @@ function mapCollaboratorRow(row) {
     id: row.id,
     username: row.username,
     displayName: row.display_name,
-    passwordHash: row.password_hash || '',
+    accessCodeHash: row.access_code_hash || '',
     permissions: Array.isArray(row.permissions) ? row.permissions : [],
     active: Boolean(row.active),
     authVersion: Number(row.auth_version || 1),
@@ -709,23 +709,10 @@ export async function findCollaboratorById(id) {
   return readJson(COLLABORATORS_FILE, []).find((item) => item.id === id) || null;
 }
 
-export async function findCollaboratorByUsername(username) {
-  const normalized = String(username || '').trim().toLowerCase();
-  if (!normalized) return null;
-  if (isDatabaseConfigured()) {
-    const { rows } = await getPool().query(
-      'SELECT * FROM admin_collaborators WHERE username = $1 LIMIT 1',
-      [normalized]
-    );
-    return mapCollaboratorRow(rows[0]);
-  }
-  return readJson(COLLABORATORS_FILE, []).find((item) => item.username === normalized) || null;
-}
-
 export async function createCollaborator(collaborator) {
   const normalized = {
     ...collaborator,
-    username: String(collaborator.username || '').trim().toLowerCase(),
+    username: String(collaborator.username || collaborator.id || '').trim().toLowerCase(),
     permissions: Array.isArray(collaborator.permissions) ? collaborator.permissions : [],
     active: collaborator.active !== false,
     authVersion: 1,
@@ -733,15 +720,15 @@ export async function createCollaborator(collaborator) {
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query(
       `INSERT INTO admin_collaborators (
-        id, username, display_name, password_hash, permissions, active, auth_version,
+        id, username, display_name, password_hash, access_code_hash, permissions, active, auth_version,
         created_at, updated_at, last_login_at
-      ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, 1, $7, $7, NULL)
+      ) VALUES ($1, $2, $3, '', $4, $5::jsonb, $6, 1, $7, $7, NULL)
       RETURNING *`,
       [
         normalized.id,
         normalized.username,
         normalized.displayName,
-        normalized.passwordHash,
+        normalized.accessCodeHash,
         JSON.stringify(normalized.permissions),
         normalized.active,
         normalized.createdAt || new Date().toISOString(),
@@ -769,7 +756,7 @@ export async function updateCollaborator(id, patch) {
     let index = 1;
     const columnMap = {
       displayName: ['display_name', (value) => String(value || '').trim()],
-      passwordHash: ['password_hash', (value) => String(value || '')],
+      accessCodeHash: ['access_code_hash', (value) => String(value || '')],
       permissions: ['permissions', (value) => JSON.stringify(Array.isArray(value) ? value : []), '::jsonb'],
       active: ['active', (value) => Boolean(value)],
     };

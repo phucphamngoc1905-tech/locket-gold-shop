@@ -92,11 +92,12 @@ function firstAllowedTab(principal) {
   return 'orders';
 }
 
-export default function AdminDashboard() {
-  const [token, setToken] = useState(() => sessionStorage.getItem('lg_admin_token') || '');
-  const [loginUsername, setLoginUsername] = useState('');
+export default function AdminDashboard({ mode = 'admin' }) {
+  const isCollaboratorPortal = mode === 'collaborator';
+  const tokenStorageKey = isCollaboratorPortal ? 'lg_ctv_token' : 'lg_admin_token';
+  const [token, setToken] = useState(() => sessionStorage.getItem(tokenStorageKey) || '');
   const [pwInput, setPwInput] = useState('');
-  const [authed, setAuthed] = useState(Boolean(sessionStorage.getItem('lg_admin_token')));
+  const [authed, setAuthed] = useState(Boolean(sessionStorage.getItem(tokenStorageKey)));
   const [principal, setPrincipal] = useState(null);
 
   const [tab, setTab] = useState('orders');
@@ -116,12 +117,11 @@ export default function AdminDashboard() {
   const [settings, setSettings] = useState(null);
   const [collaborators, setCollaborators] = useState([]);
   const [collaboratorForm, setCollaboratorForm] = useState({
-    username: '',
     displayName: '',
-    password: '',
     permissions: ['orders.read'],
   });
   const [collaboratorEdits, setCollaboratorEdits] = useState({});
+  const [issuedAccessCode, setIssuedAccessCode] = useState(null);
 
   const [loading, setLoading] = useState(false);
   const [busyCode, setBusyCode] = useState('');
@@ -176,7 +176,6 @@ export default function AdminDashboard() {
                   displayName: collaborator.displayName || '',
                   active: collaborator.active,
                   permissions: collaborator.permissions || [],
-                  password: '',
                 },
               ])
             )
@@ -199,8 +198,8 @@ export default function AdminDashboard() {
       return undefined;
     }
     let cancelled = false;
-    api
-      .adminGetMe(token)
+    const getPrincipal = isCollaboratorPortal ? api.collaboratorGetMe : api.adminGetMe;
+    getPrincipal(token)
       .then((data) => {
         if (cancelled) return;
         setPrincipal(data.principal || null);
@@ -222,14 +221,15 @@ export default function AdminDashboard() {
     e.preventDefault();
     setMessage({ type: '', text: '' });
     try {
-      const data = await api.adminLogin({ username: loginUsername, password: pwInput });
+      const data = isCollaboratorPortal
+        ? await api.collaboratorLogin(pwInput)
+        : await api.adminLogin(pwInput);
       const adminToken = data.token;
       sessionStorage.removeItem('lg_admin_pw');
-      sessionStorage.setItem('lg_admin_token', adminToken);
+      sessionStorage.setItem(tokenStorageKey, adminToken);
       setToken(adminToken);
       setPrincipal(data.principal || null);
       setTab(firstAllowedTab(data.principal));
-      setLoginUsername('');
       setPwInput('');
       setAuthed(true);
     } catch (err) {
@@ -238,7 +238,7 @@ export default function AdminDashboard() {
   }
 
   function handleLogout() {
-    sessionStorage.removeItem('lg_admin_token');
+    sessionStorage.removeItem(tokenStorageKey);
     sessionStorage.removeItem('lg_admin_pw');
     setToken('');
     setPrincipal(null);
@@ -271,9 +271,10 @@ export default function AdminDashboard() {
     e.preventDefault();
     setMessage({ type: '', text: '' });
     try {
-      await api.adminCreateCollaborator(token, collaboratorForm);
-      setCollaboratorForm({ username: '', displayName: '', password: '', permissions: ['orders.read'] });
-      setMessage({ type: 'success', text: 'Đã tạo tài khoản cộng tác viên.' });
+      const result = await api.adminCreateCollaborator(token, collaboratorForm);
+      setIssuedAccessCode({ displayName: result.collaborator.displayName, accessCode: result.accessCode });
+      setCollaboratorForm({ displayName: '', permissions: ['orders.read'] });
+      setMessage({ type: 'success', text: 'Đã tạo CTV. Hãy gửi mã truy cập hiển thị bên dưới cho người này.' });
       await loadAll();
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
@@ -290,7 +291,6 @@ export default function AdminDashboard() {
         displayName: draft.displayName,
         active: Boolean(draft.active),
         permissions: draft.permissions || [],
-        ...(draft.password ? { password: draft.password } : {}),
       });
       setMessage({ type: 'success', text: 'Đã cập nhật quyền cộng tác viên.' });
       await loadAll();
@@ -298,6 +298,31 @@ export default function AdminDashboard() {
       setMessage({ type: 'error', text: err.message });
     } finally {
       setBusyCode('');
+    }
+  }
+
+  async function rotateCollaboratorCode(collaborator) {
+    setBusyCode(collaborator.id);
+    setMessage({ type: '', text: '' });
+    try {
+      const result = await api.adminRotateCollaboratorCode(token, collaborator.id);
+      setIssuedAccessCode({ displayName: collaborator.displayName, accessCode: result.accessCode });
+      setMessage({ type: 'success', text: 'Mã mới đã tạo; mã cũ không còn đăng nhập được.' });
+      await loadAll();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setBusyCode('');
+    }
+  }
+
+  async function copyIssuedAccessCode() {
+    if (!issuedAccessCode?.accessCode) return;
+    try {
+      await navigator.clipboard.writeText(issuedAccessCode.accessCode);
+      setMessage({ type: 'success', text: 'Đã sao chép mã truy cập.' });
+    } catch {
+      setMessage({ type: 'error', text: 'Không thể sao chép tự động. Hãy chọn và sao chép mã.' });
     }
   }
 
@@ -447,27 +472,17 @@ export default function AdminDashboard() {
       <div className="container" style={{ maxWidth: 440, paddingTop: 64 }}>
         <form className="card" onSubmit={handleLogin}>
           <h2 className="section-title">
-            <Lock size={18} color="#ffcb2b" /> Đăng nhập quản trị
+            <Lock size={18} color="#ffcb2b" /> {isCollaboratorPortal ? 'Đăng nhập Cổng CTV' : 'Đăng nhập Admin'}
           </h2>
           {message.text && <div className="alert alert-error">{message.text}</div>}
           <div className="field">
-            <label>Tài khoản cộng tác viên (để trống nếu đăng nhập Admin)</label>
-            <input
-              className="input"
-              autoComplete="username"
-              placeholder="Tên tài khoản cộng tác viên"
-              value={loginUsername}
-              onChange={(e) => setLoginUsername(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label>{loginUsername.trim() ? 'Mật khẩu cộng tác viên' : 'Mật khẩu Admin (ADMIN_PASSWORD)'}</label>
+            <label>{isCollaboratorPortal ? 'Mã truy cập do Admin cấp' : 'Mật khẩu Admin'}</label>
             <input
               type="password"
               className="input"
               required
-              autoComplete="current-password"
-              placeholder="Nhập mật khẩu..."
+              autoComplete="off"
+              placeholder={isCollaboratorPortal ? 'CTV-••••••••••••••••' : 'Nhập mật khẩu Admin...'}
               value={pwInput}
               onChange={(e) => setPwInput(e.target.value)}
             />
@@ -476,7 +491,9 @@ export default function AdminDashboard() {
             Đăng nhập
           </button>
           <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--muted)' }}>
-            Phiên đăng nhập sử dụng token ký số có thời hạn 24 giờ (không lưu mật khẩu thô).
+            {isCollaboratorPortal
+              ? 'Mỗi mã CTV do Admin tạo có thể bị thu hồi hoặc cấp lại bất cứ lúc nào.'
+              : 'Phiên đăng nhập Admin sử dụng token ký số có thời hạn 24 giờ.'}
           </p>
         </form>
       </div>
@@ -500,7 +517,7 @@ export default function AdminDashboard() {
         }}
       >
         <h1 style={{ margin: 0, fontSize: 24 }}>
-          {principal.role === 'admin' ? 'Quản trị Locket Gold Store' : `Xin chào, ${principal.displayName}`}
+          {isCollaboratorPortal ? `Cổng cộng tác viên · ${principal.displayName}` : 'Quản trị Locket Gold Store'}
         </h1>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {hasPermission(principal, 'orders.read') && (
@@ -1149,19 +1166,11 @@ export default function AdminDashboard() {
           <form className="card" onSubmit={createNewCollaborator}>
             <h2 className="section-title"><UserPlus size={17} color="#ffd266" /> Thêm cộng tác viên</h2>
             <p style={{ marginTop: -4, color: 'var(--muted)', fontSize: 13 }}>
-              Mỗi tài khoản chỉ truy cập được các mục Admin cấp quyền bên dưới.
+              Sau khi tạo, Admin nhận một mã CTV duy nhất để gửi cho cộng tác viên.
             </p>
-            <div className="field">
-              <label>Tên đăng nhập</label>
-              <input className="input" required minLength={3} maxLength={40} autoComplete="off" placeholder="vd: banhang01" value={collaboratorForm.username} onChange={(e) => setCollaboratorForm({ ...collaboratorForm, username: e.target.value.toLowerCase() })} />
-            </div>
             <div className="field">
               <label>Tên hiển thị</label>
               <input className="input" required maxLength={80} value={collaboratorForm.displayName} onChange={(e) => setCollaboratorForm({ ...collaboratorForm, displayName: e.target.value })} />
-            </div>
-            <div className="field">
-              <label>Mật khẩu (tối thiểu 12 ký tự)</label>
-              <input className="input" type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={collaboratorForm.password} onChange={(e) => setCollaboratorForm({ ...collaboratorForm, password: e.target.value })} />
             </div>
             <div className="field">
               <label>Quyền truy cập</label>
@@ -1178,6 +1187,14 @@ export default function AdminDashboard() {
               <ShieldCheck size={14} style={{ verticalAlign: 'text-bottom' }} /> Cài đặt cửa hàng, thông tin thanh toán, secret webhook và quản lý tài khoản chỉ dành cho Admin.
             </div>
             <button type="submit" className="btn btn-gold" style={{ width: '100%' }}><UserPlus size={15} /> Tạo tài khoản</button>
+            {issuedAccessCode && (
+              <div className="alert alert-success" style={{ marginTop: 14 }}>
+                <strong>Mã truy cập mới · {issuedAccessCode.displayName}</strong>
+                <div className="mono" style={{ margin: '8px 0', padding: 10, borderRadius: 8, background: 'var(--bg-soft)', wordBreak: 'break-all', color: 'var(--gold-strong)' }}>{issuedAccessCode.accessCode}</div>
+                <button type="button" className="btn" onClick={copyIssuedAccessCode}>Sao chép mã</button>
+                <div style={{ marginTop: 7, fontSize: 12 }}>Mã chỉ hiện ở đây một lần. Lưu lại hoặc gửi riêng cho cộng tác viên.</div>
+              </div>
+            )}
           </form>
 
           <div className="card">
@@ -1187,20 +1204,16 @@ export default function AdminDashboard() {
             ) : (
               <div style={{ display: 'grid', gap: 14 }}>
                 {collaborators.map((collaborator) => {
-                  const draft = collaboratorEdits[collaborator.id] || { displayName: collaborator.displayName, active: collaborator.active, permissions: collaborator.permissions || [], password: '' };
+                  const draft = collaboratorEdits[collaborator.id] || { displayName: collaborator.displayName, active: collaborator.active, permissions: collaborator.permissions || [] };
                   return (
                     <section key={collaborator.id} style={{ border: '1px solid var(--border)', borderRadius: 12, padding: 14 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
-                        <div><strong>@{collaborator.username}</strong><div style={{ color: 'var(--muted)', fontSize: 12 }}>Đăng nhập gần nhất: {collaborator.lastLoginAt ? new Date(collaborator.lastLoginAt).toLocaleString('vi-VN') : 'Chưa đăng nhập'}</div></div>
+                        <div><strong>{collaborator.displayName}</strong><div style={{ color: 'var(--muted)', fontSize: 12 }}>Mã tài khoản: {collaborator.id} · Đăng nhập gần nhất: {collaborator.lastLoginAt ? new Date(collaborator.lastLoginAt).toLocaleString('vi-VN') : 'Chưa đăng nhập'}</div></div>
                         <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}><input type="checkbox" checked={Boolean(draft.active)} onChange={(e) => updateCollaboratorDraft(collaborator.id, { active: e.target.checked })} /> Tài khoản đang hoạt động</label>
                       </div>
                       <div className="field">
                         <label>Tên hiển thị</label>
                         <input className="input" maxLength={80} value={draft.displayName || ''} onChange={(e) => updateCollaboratorDraft(collaborator.id, { displayName: e.target.value })} />
-                      </div>
-                      <div className="field">
-                        <label>Đặt mật khẩu mới (để trống nếu giữ nguyên)</label>
-                        <input className="input" type="password" minLength={12} maxLength={128} autoComplete="new-password" placeholder="Tối thiểu 12 ký tự" value={draft.password || ''} onChange={(e) => updateCollaboratorDraft(collaborator.id, { password: e.target.value })} />
                       </div>
                       <div className="field">
                         <label>Quyền truy cập</label>
@@ -1214,6 +1227,7 @@ export default function AdminDashboard() {
                         </div>
                       </div>
                       <button type="button" className="btn btn-gold" disabled={busyCode === collaborator.id} onClick={() => saveCollaborator(collaborator.id)}><Save size={14} /> {busyCode === collaborator.id ? 'Đang lưu...' : 'Lưu quyền & tài khoản'}</button>
+                      <button type="button" className="btn" style={{ marginLeft: 8 }} disabled={busyCode === collaborator.id} onClick={() => rotateCollaboratorCode(collaborator)}><RefreshCw size={14} /> Tạo mã truy cập mới</button>
                     </section>
                   );
                 })}

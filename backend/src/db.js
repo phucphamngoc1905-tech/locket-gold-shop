@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS admin_collaborators (
   username TEXT NOT NULL UNIQUE,
   display_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
+  access_code_hash TEXT NOT NULL DEFAULT '',
   permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
   active BOOLEAN NOT NULL DEFAULT TRUE,
   auth_version INTEGER NOT NULL DEFAULT 1,
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS admin_collaborators (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_login_at TIMESTAMPTZ
 );
+ALTER TABLE admin_collaborators ADD COLUMN IF NOT EXISTS access_code_hash TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_admin_collaborators_active ON admin_collaborators(active);
 ALTER TABLE admin_collaborators ENABLE ROW LEVEL SECURITY;
 DO $$

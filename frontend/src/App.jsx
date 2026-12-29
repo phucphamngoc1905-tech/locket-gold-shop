@@ -2,13 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { Heart, LogOut, Phone, Store, User, X } from 'lucide-react';
 import Storefront from './components/Storefront';
 import AdminDashboard from './components/AdminDashboard';
+import CollaboratorPortal from './components/CollaboratorPortal';
 import { api, formatVnd, getWarrantyInfo } from './api';
 import { sendFirebasePhoneOtp, signInWithGooglePopup } from './firebase';
 
+function pageFromPath(pathname) {
+  if (pathname.startsWith('/admin')) return 'admin';
+  if (pathname.startsWith('/ctv')) return 'ctv';
+  return 'shop';
+}
+
 export default function App() {
-  const [page, setPage] = useState(() =>
-    window.location.pathname.startsWith('/admin') ? 'admin' : 'shop'
-  );
+  const [page, setPage] = useState(() => pageFromPath(window.location.pathname));
   const [shopInfo, setShopInfo] = useState({
     shopName: 'Locket Gold Store',
     supportZalo: '',
@@ -38,7 +43,7 @@ export default function App() {
     api.getShopInfo().then(setShopInfo).catch(() => {});
 
     const onPop = () => {
-      setPage(window.location.pathname.startsWith('/admin') ? 'admin' : 'shop');
+      setPage(pageFromPath(window.location.pathname));
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -64,7 +69,7 @@ export default function App() {
   }, [token]);
 
   function navigate(target) {
-    const path = target === 'admin' ? '/admin' : '/';
+    const path = target === 'admin' ? '/admin' : target === 'ctv' ? '/ctv' : '/';
     window.history.pushState({}, '', path);
     setPage(target);
   }
@@ -231,10 +236,16 @@ export default function App() {
                   </button>
                 </>
               )
+            ) : null}
+            {page === 'shop' ? (
+              <button className="btn" onClick={() => navigate('ctv')}>Cổng CTV</button>
             ) : (
-              <button className="btn btn-gold" onClick={() => navigate('shop')}>
-                <Store size={14} /> Trang bán hàng
-              </button>
+              <>
+                {page === 'admin' && <button className="btn" onClick={() => navigate('ctv')}>Cổng CTV</button>}
+                <button className="btn btn-gold" onClick={() => navigate('shop')}>
+                  <Store size={14} /> Trang bán hàng
+                </button>
+              </>
             )}
           </div>
         </header>
@@ -243,6 +254,8 @@ export default function App() {
       <main>
         {page === 'admin' ? (
           <AdminDashboard />
+        ) : page === 'ctv' ? (
+          <CollaboratorPortal />
         ) : (
           <Storefront
             authToken={token}

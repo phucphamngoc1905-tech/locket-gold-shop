@@ -17,7 +17,6 @@ import {
   expireStaleOrders,
   findCouponByCode,
   findCollaboratorById,
-  findCollaboratorByUsername,
   findOrderByCode,
   findOrderByPayosCode,
   findUserById,
@@ -193,6 +192,10 @@ function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(keyBuf, derived);
 }
 
+function createCollaboratorAccessCode() {
+  return `CTV-${crypto.randomBytes(24).toString('base64url')}`;
+}
+
 function signToken(claims, ttlMs) {
   const now = Date.now();
   const payload = Buffer.from(
@@ -297,7 +300,6 @@ function hasStaffPermission(principal, permission) {
 function publicCollaborator(collaborator) {
   return {
     id: collaborator.id,
-    username: collaborator.username,
     displayName: collaborator.displayName,
     permissions: collaborator.permissions || [],
     active: Boolean(collaborator.active),
@@ -333,7 +335,6 @@ async function resolveAdminPrincipal(req) {
   return {
     role: 'collaborator',
     id: collaborator.id,
-    username: collaborator.username,
     displayName: collaborator.displayName,
     permissions: collaborator.permissions || [],
   };
@@ -1240,36 +1241,6 @@ app.post(
   authLimiter,
   asyncHandler(async (req, res) => {
     const { password } = req.body || {};
-    const username = String(req.body?.username || req.body?.identifier || '')
-      .trim()
-      .toLowerCase();
-
-    if (username) {
-      const collaborator = await findCollaboratorByUsername(username);
-      if (
-        !collaborator ||
-        !collaborator.active ||
-        !verifyPassword(password, collaborator.passwordHash)
-      ) {
-        return res.status(401).json({ error: 'Tài khoản cộng tác viên hoặc mật khẩu không đúng.' });
-      }
-      const loggedInCollaborator = await recordCollaboratorLogin(collaborator.id);
-      if (!loggedInCollaborator) {
-        return res.status(401).json({ error: 'Tài khoản cộng tác viên đang bị khóa.' });
-      }
-      return res.json({
-        ok: true,
-        token: signCollaboratorToken(loggedInCollaborator),
-        principal: {
-          role: 'collaborator',
-          id: loggedInCollaborator.id,
-          username: loggedInCollaborator.username,
-          displayName: loggedInCollaborator.displayName,
-          permissions: loggedInCollaborator.permissions || [],
-        },
-      });
-    }
-
     if (!password || !safeEqual(password, config.adminPassword)) {
       return res.status(401).json({ error: 'Mật khẩu quản trị không đúng.' });
     }
@@ -1281,7 +1252,43 @@ app.post(
   })
 );
 
+app.post(
+  '/api/ctv/login',
+  authLimiter,
+  asyncHandler(async (req, res) => {
+    const accessCode = String(req.body?.accessCode || '').trim();
+    const collaborators = await getCollaborators();
+    const collaborator = collaborators.find(
+      (item) => item.active && item.accessCodeHash && verifyPassword(accessCode, item.accessCodeHash)
+    );
+    if (!collaborator) {
+      return res.status(401).json({ error: 'Mã truy cập không đúng hoặc tài khoản đã bị khóa.' });
+    }
+    const loggedInCollaborator = await recordCollaboratorLogin(collaborator.id);
+    if (!loggedInCollaborator) {
+      return res.status(401).json({ error: 'Tài khoản cộng tác viên đang bị khóa.' });
+    }
+    return res.json({
+      ok: true,
+      token: signCollaboratorToken(loggedInCollaborator),
+      principal: {
+        role: 'collaborator',
+        id: loggedInCollaborator.id,
+        displayName: loggedInCollaborator.displayName,
+        permissions: loggedInCollaborator.permissions || [],
+      },
+    });
+  })
+);
+
 app.get('/api/admin/me', requireStaff(), (req, res) => {
+  return res.json({ principal: req.adminPrincipal });
+});
+
+app.get('/api/ctv/me', requireStaff(), (req, res) => {
+  if (req.adminPrincipal.role !== 'collaborator') {
+    return res.status(403).json({ error: 'Endpoint này chỉ dành cho cộng tác viên.' });
+  }
   return res.json({ principal: req.adminPrincipal });
 });
 
@@ -1298,20 +1305,10 @@ app.post(
   '/api/admin/collaborators',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const username = String(req.body?.username || '').trim().toLowerCase();
     const displayName = String(req.body?.displayName || '').trim();
-    const password = String(req.body?.password || '');
     const permissions = req.body?.permissions;
-    if (!/^[a-z0-9._-]{3,40}$/.test(username)) {
-      return res.status(400).json({
-        error: 'Tên đăng nhập gồm 3–40 ký tự chữ thường, số, dấu chấm, gạch dưới hoặc gạch ngang.',
-      });
-    }
     if (!displayName || displayName.length > 80) {
       return res.status(400).json({ error: 'Tên hiển thị bắt buộc và tối đa 80 ký tự.' });
-    }
-    if (password.length < 12 || password.length > 128) {
-      return res.status(400).json({ error: 'Mật khẩu cộng tác viên cần từ 12 đến 128 ký tự.' });
     }
     if (
       !Array.isArray(permissions) ||
@@ -1322,20 +1319,19 @@ app.post(
     }
 
     try {
+      const id = `ctv_${crypto.randomBytes(8).toString('hex')}`;
+      const accessCode = createCollaboratorAccessCode();
       const collaborator = await createCollaborator({
-        id: `ctv_${crypto.randomBytes(8).toString('hex')}`,
-        username,
+        id,
+        username: id,
         displayName,
-        passwordHash: hashPassword(password),
+        accessCodeHash: hashPassword(accessCode),
         permissions: [...new Set(permissions)],
         active: true,
         createdAt: new Date().toISOString(),
       });
-      return res.status(201).json({ collaborator: publicCollaborator(collaborator) });
+      return res.status(201).json({ collaborator: publicCollaborator(collaborator), accessCode });
     } catch (err) {
-      if (err?.code === '23505') {
-        return res.status(409).json({ error: 'Tên đăng nhập cộng tác viên đã được sử dụng.' });
-      }
       throw err;
     }
   })
@@ -1374,19 +1370,28 @@ app.patch(
       }
       patch.active = req.body.active;
     }
-    if (req.body?.password !== undefined && String(req.body.password)) {
-      const password = String(req.body.password);
-      if (password.length < 12 || password.length > 128) {
-        return res.status(400).json({ error: 'Mật khẩu cộng tác viên cần từ 12 đến 128 ký tự.' });
-      }
-      patch.passwordHash = hashPassword(password);
-    }
     if (Object.keys(patch).length === 0) {
       return res.status(400).json({ error: 'Không có thay đổi để lưu.' });
     }
 
     const collaborator = await updateCollaborator(existing.id, patch);
     return res.json({ collaborator: publicCollaborator(collaborator) });
+  })
+);
+
+app.post(
+  '/api/admin/collaborators/:id/access-code',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const existing = await findCollaboratorById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy tài khoản cộng tác viên.' });
+    }
+    const accessCode = createCollaboratorAccessCode();
+    const collaborator = await updateCollaborator(existing.id, {
+      accessCodeHash: hashPassword(accessCode),
+    });
+    return res.json({ collaborator: publicCollaborator(collaborator), accessCode });
   })
 );
 

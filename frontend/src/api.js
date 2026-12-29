@@ -92,13 +92,22 @@ export const api = {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     }),
 
-  adminLogin: (payload) =>
+  adminLogin: (password) =>
     request('/api/admin/login', {
       method: 'POST',
-      body: JSON.stringify(typeof payload === 'string' ? { password: payload } : payload),
+      body: JSON.stringify({ password }),
+    }),
+  collaboratorLogin: (accessCode) =>
+    request('/api/ctv/login', {
+      method: 'POST',
+      body: JSON.stringify({ accessCode }),
     }),
   adminGetMe: (token) =>
     request('/api/admin/me', {
+      headers: adminHeaders(token),
+    }),
+  collaboratorGetMe: (token) =>
+    request('/api/ctv/me', {
       headers: adminHeaders(token),
     }),
   adminGetCollaborators: (token) =>
@@ -110,6 +119,11 @@ export const api = {
       method: 'POST',
       headers: adminHeaders(token),
       body: JSON.stringify(payload),
+    }),
+  adminRotateCollaboratorCode: (token, collaboratorId) =>
+    request(`/api/admin/collaborators/${encodeURIComponent(collaboratorId)}/access-code`, {
+      method: 'POST',
+      headers: adminHeaders(token),
     }),
   adminUpdateCollaborator: (token, collaboratorId, payload) =>
     request(`/api/admin/collaborators/${encodeURIComponent(collaboratorId)}`, {
