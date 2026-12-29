@@ -42,12 +42,12 @@ const COLLABORATOR_PERMISSION_OPTIONS = [
   {
     id: 'ctv.activate',
     label: 'Kích hoạt gói',
-    description: 'Kiểm tra username Locket, chọn gói và dùng lượt CTV để kích hoạt.',
+    description: 'Kích hoạt gói mới hoặc gia hạn bằng lượt CTV.',
   },
   {
     id: 'ctv.customers',
     label: 'Khách hàng',
-    description: 'Xem trạng thái gói, hạn sử dụng và lỗi của khách do CTV này kích hoạt.',
+    description: 'Xem khách, link hồ sơ và gửi yêu cầu thu hồi cho Admin qua Discord.',
   },
   {
     id: 'ctv.topup',

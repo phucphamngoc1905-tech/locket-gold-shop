@@ -124,7 +124,9 @@ CREATE TABLE IF NOT EXISTS orders (
   paid_at TIMESTAMPTZ,
   activated_at TIMESTAMPTZ,
   expires_at TIMESTAMPTZ,
-  payment_expires_at TIMESTAMPTZ
+  payment_expires_at TIMESTAMPTZ,
+  revocation_requested_at TIMESTAMPTZ,
+  revocation_request_note TEXT NOT NULL DEFAULT ''
 );
 
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS collaborator_id TEXT REFERENCES admin_collaborators(id) ON DELETE SET NULL;
@@ -164,6 +166,8 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_expires_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS revocation_requested_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS revocation_request_note TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);

@@ -95,6 +95,8 @@ function mapOrderRow(row) {
     activatedAt: toIso(row.activated_at),
     expiresAt: toIso(row.expires_at),
     paymentExpiresAt: toIso(row.payment_expires_at),
+    revocationRequestedAt: toIso(row.revocation_requested_at),
+    revocationRequestNote: row.revocation_request_note || '',
     collaboratorId: row.collaborator_id || null,
     creditCost: Number(row.credit_cost || 0),
   };
@@ -291,6 +293,30 @@ export async function findOrderByCode(orderCode) {
     return mapOrderRow(rows[0]);
   }
   return readJson(ORDERS_FILE, []).find((o) => o.orderCode === normalized) || null;
+}
+
+export async function requestOrderRevocation(orderCode, collaboratorId, note = '') {
+  const normalized = String(orderCode || '').trim().toUpperCase();
+  if (!normalized || !collaboratorId) return null;
+  if (isDatabaseConfigured()) {
+    const { rows } = await getPool().query(
+      `UPDATE orders
+       SET revocation_requested_at = NOW(), revocation_request_note = $3, updated_at = NOW()
+       WHERE order_code = $1 AND collaborator_id = $2 AND status = 'activated'
+         AND revocation_requested_at IS NULL
+       RETURNING *`,
+      [normalized, collaboratorId, String(note || '').slice(0, 500)]
+    );
+    return mapOrderRow(rows[0]);
+  }
+  const orders = readJson(ORDERS_FILE, []);
+  const order = orders.find((item) => item.orderCode === normalized && item.collaboratorId === collaboratorId);
+  if (!order || order.status !== 'activated' || order.revocationRequestedAt) return null;
+  order.revocationRequestedAt = new Date().toISOString();
+  order.revocationRequestNote = String(note || '').slice(0, 500);
+  order.updatedAt = new Date().toISOString();
+  writeJson(ORDERS_FILE, orders);
+  return order;
 }
 
 export async function createCollaboratorTopup(topup) {

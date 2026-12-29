@@ -39,6 +39,7 @@ import {
   hasUsedFreeTrial,
   incrementCouponUsage,
   recordCollaboratorLogin,
+  requestOrderRevocation,
   saveRetailPackages,
   saveSettings,
   updateCollaborator,
@@ -1182,7 +1183,15 @@ async function processOrderActivation(order, options = {}) {
     notifyUpstreamLowBalance(settings, result, order, source);
 
     const activatedAt = new Date().toISOString();
-    const expiresAt = computeOrderExpiry(activatedAt, order.days);
+    let expiryBase = activatedAt;
+    const renewalOf = latest?.payment?.renewalOf;
+    if (renewalOf && Number(order.days || 0) > 0) {
+      const previousOrder = await findOrderByCode(renewalOf);
+      if (previousOrder?.expiresAt && new Date(previousOrder.expiresAt).getTime() > new Date(expiryBase).getTime()) {
+        expiryBase = previousOrder.expiresAt;
+      }
+    }
+    const expiresAt = computeOrderExpiry(expiryBase, order.days);
 
     const updated = await updateOrder(code, {
       status: 'activated',
@@ -1475,6 +1484,146 @@ app.post(
 const ctvRetryLocks = new Set();
 
 app.post(
+  '/api/ctv/activations/:orderCode/renew',
+  ...requireCollaborator('ctv.activate'),
+  orderLimiter,
+  asyncHandler(async (req, res) => {
+    const sourceOrder = await findOrderByCode(req.params.orderCode);
+    if (!sourceOrder || sourceOrder.collaboratorId !== req.adminPrincipal.id) {
+      return res.status(404).json({ error: 'Không tìm thấy đơn của tài khoản CTV này.' });
+    }
+    if (sourceOrder.status !== 'activated') {
+      return res.status(409).json({ error: 'Chỉ có thể gia hạn đơn đã kích hoạt.' });
+    }
+    if (sourceOrder.packageId === 'trial' || !Number(sourceOrder.days || 0)) {
+      return res.status(409).json({ error: 'Gói dùng thử và gói vĩnh viễn không thể gia hạn bằng thao tác này.' });
+    }
+    if (ctvRetryLocks.has(sourceOrder.orderCode)) {
+      return res.status(409).json({ error: 'Đơn đang được xử lý, vui lòng đợi.' });
+    }
+    ctvRetryLocks.add(sourceOrder.orderCode);
+    let collaborator = null;
+    let debited = false;
+    let renewalOrder = null;
+    let creditCost = 0;
+    try {
+      collaborator = await findCollaboratorById(req.adminPrincipal.id);
+      let availablePackages;
+      try {
+        availablePackages = await getVerifiedRetailPackages();
+      } catch (error) {
+        return res.status(503).json({ error: `${upstreamPackageCheckMessage(error)} Tạm khóa gia hạn để tránh trừ lượt cho gói lỗi.` });
+      }
+      const pkg = availablePackages.find((item) => item.packageId === sourceOrder.packageId);
+      if (!pkg) return res.status(409).json({ error: 'Gói này hiện không còn khả dụng trên hệ thống nâng cấp.' });
+      creditCost = ctvCreditCost(pkg);
+      const retailPrice = Math.max(0, Math.round(Number(collaborator.priceOverrides?.[pkg.packageId] ?? pkg.price)));
+      const orderCode = generateOrderCode();
+      const now = new Date().toISOString();
+      renewalOrder = {
+        orderCode,
+        username: sourceOrder.username,
+        rawInput: sourceOrder.rawInput || sourceOrder.username,
+        packageId: pkg.packageId,
+        packageName: pkg.name,
+        days: pkg.days,
+        originalAmount: retailPrice,
+        amount: retailPrice,
+        costPrice: 0,
+        os: sourceOrder.os || 'ios',
+        mitmApps: sourceOrder.mitmApps || [],
+        contact: sourceOrder.contact || '',
+        note: `CTV renewal for ${sourceOrder.orderCode}`,
+        status: 'paid_pending_activation',
+        payment: { method: 'ctv-credit', renewalOf: sourceOrder.orderCode },
+        retryCount: 0,
+        paidAt: now,
+        collaboratorId: collaborator.id,
+        creditCost,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (creditCost > 0) {
+        await changeCollaboratorCredits({
+          collaboratorId: collaborator.id,
+          delta: -creditCost,
+          reason: `Gia hạn ${pkg.name} cho @${sourceOrder.username}`,
+          referenceId: `renewal:${orderCode}`,
+        });
+        debited = true;
+      }
+      await createOrder(renewalOrder);
+      try {
+        const renewed = await processOrderActivation(renewalOrder, { paid: true, source: `ctv-renewal:${collaborator.id}` });
+        return res.status(201).json({ order: publicCustomerOrder(renewed), creditCost });
+      } catch (error) {
+        if (debited) {
+          await changeCollaboratorCredits({
+            collaboratorId: collaborator.id,
+            delta: creditCost,
+            reason: `Hoàn lượt do gia hạn thất bại ${orderCode}`,
+            referenceId: `renewal-refund:${orderCode}`,
+          });
+          debited = false;
+        }
+        return res.status(502).json({ error: error.message || 'Gia hạn thất bại.', order: publicCustomerOrder(await findOrderByCode(orderCode)), creditsRefunded: creditCost > 0 });
+      }
+    } catch (error) {
+      if (debited && renewalOrder) {
+        await changeCollaboratorCredits({
+          collaboratorId: collaborator.id,
+          delta: creditCost,
+          reason: `Hoàn lượt do không tạo được đơn gia hạn ${renewalOrder.orderCode}`,
+          referenceId: `renewal-refund:${renewalOrder.orderCode}`,
+        }).catch(() => {});
+      }
+      if (error?.code === 'INSUFFICIENT_CREDITS') return res.status(402).json({ error: error.message });
+      if (error?.code === 'TRIAL_ALREADY_USED' || error?.code === 'PACKAGE_DURATION_RESTRICTION') {
+        return res.status(409).json({ error: error.message });
+      }
+      throw error;
+    } finally {
+      ctvRetryLocks.delete(sourceOrder.orderCode);
+    }
+  })
+);
+
+app.post(
+  '/api/ctv/activations/:orderCode/revoke-request',
+  ...requireCollaborator('ctv.customers'),
+  orderLimiter,
+  asyncHandler(async (req, res) => {
+    const order = await findOrderByCode(req.params.orderCode);
+    if (!order || order.collaboratorId !== req.adminPrincipal.id) {
+      return res.status(404).json({ error: 'Không tìm thấy đơn kích hoạt của tài khoản CTV này.' });
+    }
+    if (order.status !== 'activated') {
+      return res.status(409).json({ error: 'Chỉ có thể yêu cầu thu hồi hồ sơ của đơn đã kích hoạt.' });
+    }
+    if (order.revocationRequestedAt) {
+      return res.status(409).json({ error: 'Đơn này đã gửi yêu cầu thu hồi cho Admin.' });
+    }
+    const note = String(req.body?.note || '').trim().slice(0, 500);
+    const updated = await requestOrderRevocation(order.orderCode, req.adminPrincipal.id, note);
+    if (!updated) return res.status(409).json({ error: 'Yêu cầu thu hồi đã được gửi hoặc đơn không còn ở trạng thái phù hợp.' });
+    const settings = await getSettings();
+    const discordConfigured = Boolean(settings.discordWebhookUrl || config.discordWebhookUrl);
+    notifyAdminAsync(settings, {
+      title: `⚠️ CTV yêu cầu thu hồi hồ sơ #${updated.orderCode}`,
+      color: 0xf59e0b,
+      description: `CTV **${req.adminPrincipal.displayName || req.adminPrincipal.id}** yêu cầu Admin thu hồi hồ sơ cho **@${updated.username}**.`,
+      fields: [
+        { name: 'Mã đơn', value: updated.orderCode, inline: true },
+        { name: 'Gói', value: updated.packageName, inline: true },
+        { name: 'Hạn sử dụng', value: updated.expiresAt ? new Date(updated.expiresAt).toLocaleDateString('vi-VN') : 'Vĩnh viễn', inline: true },
+        ...(note ? [{ name: 'Lý do', value: note, inline: false }] : []),
+      ],
+    });
+    return res.status(201).json({ order: publicCustomerOrder(updated), discordConfigured });
+  })
+);
+
+app.post(
   '/api/ctv/activations/:orderCode/retry',
   ...requireCollaborator('ctv.activate'),
   asyncHandler(async (req, res) => {
@@ -1529,6 +1678,8 @@ app.get(
     const customers = orders.map((order) => ({
       username: order.username,
       packageName: order.packageName,
+      packageId: order.packageId,
+      days: order.days,
       status: order.status,
       activatedAt: order.activatedAt,
       expiresAt: order.expiresAt,
@@ -1536,6 +1687,8 @@ app.get(
       createdAt: order.createdAt,
       os: order.os,
       activationError: order.activationError,
+      revocationRequestedAt: order.revocationRequestedAt,
+      revocationRequestNote: order.revocationRequestNote,
       ordersCount: ordersCountByUsername.get(String(order.username || '').toLowerCase()) || 1,
       activationLinks: activationLinksFromResult(order.activationResult, order.os),
     }));

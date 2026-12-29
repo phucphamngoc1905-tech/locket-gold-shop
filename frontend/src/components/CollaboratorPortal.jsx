@@ -265,6 +265,38 @@ export default function CollaboratorPortal() {
     } finally { setBusy(false); }
   }
 
+  async function renewActivation(order) {
+    const cost = Number(packages.find((item) => item.packageId === order.packageId)?.creditCost || 0);
+    if (!window.confirm(`Gia hạn ${order.packageName} cho @${order.username} bằng ${cost} lượt CTV?`)) return;
+    setBusy(true);
+    setMessage({ type: '', text: '' });
+    try {
+      const result = await api.ctvRenewActivation(token, order.orderCode);
+      setRecentActivations((items) => [result.order, ...items]);
+      setMessage({ type: 'success', text: `Đã gia hạn @${result.order.username}, trừ ${result.creditCost} lượt CTV.` });
+      await loadCurrent(token, principal);
+    } catch (error) {
+      setError(error);
+      await loadCurrent(token, principal);
+    } finally { setBusy(false); }
+  }
+
+  async function requestRevocation(order) {
+    if (order.revocationRequestedAt) return;
+    const note = window.prompt(`Lý do yêu cầu thu hồi hồ sơ của @${order.username} (có thể để trống):`, '') ?? null;
+    if (note === null) return;
+    setBusy(true);
+    setMessage({ type: '', text: '' });
+    try {
+      const result = await api.ctvRequestRevocation(token, order.orderCode, note.trim());
+      setMessage({ type: 'success', text: result.discordConfigured ? 'Đã gửi yêu cầu thu hồi cho Admin qua Discord.' : 'Đã ghi nhận yêu cầu. Admin cần cấu hình Discord webhook để nhận thông báo.' });
+      await loadCurrent(token, principal);
+    } catch (error) {
+      setError(error);
+      await loadCurrent(token, principal);
+    } finally { setBusy(false); }
+  }
+
   async function createTopup(event) {
     event.preventDefault();
     setBusy(true);
@@ -437,6 +469,8 @@ export default function CollaboratorPortal() {
             <a href={`https://locket.cam/${encodeURIComponent(order.username)}`} target="_blank" rel="noreferrer" style={{ color: 'var(--gold-strong)', fontWeight: 700 }}>@{order.username}</a>
             <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 4 }}>{order.packageName} · {order.status} · {order.orderCode}</div>
             {order.status === 'activated' && (order.activationLinks?.length ? <div style={{ display: 'grid', gap: 7, marginTop: 10 }}>{order.activationLinks.map((link, index) => <a key={`${order.orderCode}-${index}`} href={link.url} target="_blank" rel="noreferrer" className="btn btn-gold" style={{ justifyContent: 'space-between' }}>{link.label || 'Mở link hồ sơ'} <ExternalLink size={14} /></a>)}</div> : <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 8 }}>Hệ thống nâng cấp chưa trả link hồ sơ cho đơn này.</div>)}
+            {order.status === 'activated' && Number(order.days) > 0 && order.packageId !== 'trial' && <button className="btn" style={{ marginTop: 8 }} disabled={busy} onClick={() => renewActivation(order)}><RefreshCw size={14} /> Gia hạn · {packages.find((item) => item.packageId === order.packageId)?.creditCost || 0} lượt</button>}
+            {order.status === 'activated' && permissionSet.has('ctv.customers') && <button className="btn" style={{ margin: '8px 0 0 8px' }} disabled={busy || Boolean(order.revocationRequestedAt)} onClick={() => requestRevocation(order)}>{order.revocationRequestedAt ? 'Đã báo Admin thu hồi' : 'Yêu cầu thu hồi hồ sơ'}</button>}
             {['failed', 'paid_pending_activation'].includes(order.status) && <button className="btn" style={{ marginTop: 8 }} disabled={busy} onClick={() => retryActivation(order.orderCode)}><RefreshCw size={14} /> Thử lại · {order.creditCost || 0} lượt</button>}
           </div>) : <Empty>Chưa có kích hoạt.</Empty>}
             {customization.widgetUrl && <a href={customization.widgetUrl} target="_blank" rel="noreferrer" className="btn">Mở khung widget đã cấu hình</a>}
@@ -448,7 +482,7 @@ export default function CollaboratorPortal() {
 
       {tab === 'customers' && permissionSet.has('ctv.customers') && <Panel title="Lịch sử kích hoạt" subtitle="Mỗi dòng là một đơn do bạn kích hoạt; các link chỉ hiển thị cho tài khoản CTV này.">
         <div style={{ display: 'flex', gap: 10, alignItems: 'end', flexWrap: 'wrap' }}><div className="field" style={{ flex: '1 1 220px' }}><label>Tìm kiếm</label><input className="input" value={customerQuery} onChange={(event) => { setCustomerQuery(event.target.value); setCustomerPage(1); }} placeholder="Username, gói hoặc mã đơn" /></div><div className="field" style={{ width: 190 }}><label>Trạng thái</label><select className="input" value={customerStatus} onChange={(event) => { setCustomerStatus(event.target.value); setCustomerPage(1); }}><option value="">Tất cả</option><option value="activated">Đang dùng</option><option value="expired">Hết hạn</option><option value="failed">Lỗi kích hoạt</option><option value="paid_pending_activation">Chờ xử lý</option></select></div></div>
-        <div className="table-wrap"><table className="data-table"><thead><tr><th>Khách</th><th>Gói</th><th>Trạng thái</th><th>Ngày kích hoạt</th><th>Hạn sử dụng</th><th>Link hồ sơ</th><th>Mã đơn</th></tr></thead><tbody>{visibleCustomers.map((customer) => { const expired = customer.expiresAt && new Date(customer.expiresAt).getTime() <= Date.now(); const status = expired ? 'expired' : customer.status; return <tr key={customer.orderCode}><td><a href={`https://locket.cam/${encodeURIComponent(customer.username)}`} target="_blank" rel="noreferrer">@{customer.username}</a></td><td>{customer.packageName}</td><td><span className={`status-badge status-${status}`}>{status}</span>{customer.activationError && <div style={{ color: '#ef7777', fontSize: 11, maxWidth: 230 }}>{customer.activationError}</div>}</td><td>{customer.activatedAt ? new Date(customer.activatedAt).toLocaleDateString('vi-VN') : '—'}</td><td>{customer.expiresAt ? new Date(customer.expiresAt).toLocaleDateString('vi-VN') : (customer.status === 'activated' ? 'Vĩnh viễn' : '—')}</td><td>{customer.activationLinks?.length ? <div style={{ display: 'grid', gap: 6 }}>{customer.activationLinks.map((link, index) => <a key={`${customer.orderCode}-${index}`} href={link.url} target="_blank" rel="noreferrer" className="btn btn-gold" style={{ padding: '7px 9px', fontSize: 11, justifyContent: 'space-between' }}>{link.label || 'Mở link'} <ExternalLink size={13} /></a>)}</div> : '—'}</td><td className="mono">{customer.orderCode}</td></tr>; })}</tbody></table></div>
+        <div className="table-wrap"><table className="data-table"><thead><tr><th>Khách</th><th>Gói</th><th>Trạng thái</th><th>Ngày kích hoạt</th><th>Hạn sử dụng</th><th>Link hồ sơ</th><th>Mã đơn</th><th>Tác vụ</th></tr></thead><tbody>{visibleCustomers.map((customer) => { const expired = customer.expiresAt && new Date(customer.expiresAt).getTime() <= Date.now(); const status = expired ? 'expired' : customer.status; const cost = packages.find((item) => item.packageId === customer.packageId)?.creditCost || 0; return <tr key={customer.orderCode}><td><a href={`https://locket.cam/${encodeURIComponent(customer.username)}`} target="_blank" rel="noreferrer">@{customer.username}</a></td><td>{customer.packageName}</td><td><span className={`status-badge status-${status}`}>{status}</span>{customer.activationError && <div style={{ color: '#ef7777', fontSize: 11, maxWidth: 230 }}>{customer.activationError}</div>}{customer.revocationRequestedAt && <div style={{ color: 'var(--muted)', fontSize: 11 }}>Đã gửi yêu cầu thu hồi Admin</div>}</td><td>{customer.activatedAt ? new Date(customer.activatedAt).toLocaleDateString('vi-VN') : '—'}</td><td>{customer.expiresAt ? new Date(customer.expiresAt).toLocaleDateString('vi-VN') : (customer.status === 'activated' ? 'Vĩnh viễn' : '—')}</td><td>{customer.activationLinks?.length ? <div style={{ display: 'grid', gap: 6 }}>{customer.activationLinks.map((link, index) => <a key={`${customer.orderCode}-${index}`} href={link.url} target="_blank" rel="noreferrer" className="btn btn-gold" style={{ padding: '7px 9px', fontSize: 11, justifyContent: 'space-between' }}>{link.label || 'Mở link'} <ExternalLink size={13} /></a>)}</div> : '—'}</td><td className="mono">{customer.orderCode}</td><td style={{ display: 'grid', gap: 6 }}>{customer.status === 'activated' && Number(customer.days) > 0 && customer.packageId !== 'trial' && <button className="btn" disabled={busy} onClick={() => renewActivation(customer)}><RefreshCw size={13} /> Gia hạn · {cost} lượt</button>}{customer.status === 'activated' && <button className="btn" disabled={busy || Boolean(customer.revocationRequestedAt)} onClick={() => requestRevocation(customer)}>{customer.revocationRequestedAt ? 'Đã báo Admin' : 'Yêu cầu thu hồi'}</button>}{customer.status !== 'activated' && '—'}</td></tr>; })}</tbody></table></div>
         {!filteredCustomers.length && <Empty>Không tìm thấy đơn kích hoạt.</Empty>}
         {filteredCustomers.length > 10 && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 12 }}><span style={{ color: 'var(--muted)', fontSize: 12 }}>{filteredCustomers.length} đơn · Trang {customerPage}/{customerPageCount}</span><div style={{ display: 'flex', gap: 8 }}><button className="btn" disabled={customerPage <= 1} onClick={() => setCustomerPage((page) => page - 1)}>Trước</button><button className="btn" disabled={customerPage >= customerPageCount} onClick={() => setCustomerPage((page) => page + 1)}>Sau</button></div></div>}
       </Panel>}

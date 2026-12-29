@@ -107,6 +107,12 @@ export const api = {
   ctvRetryActivation: (token, orderCode) => request(`/api/ctv/activations/${encodeURIComponent(orderCode)}/retry`, {
     method: 'POST', headers: adminHeaders(token), body: JSON.stringify({}),
   }),
+  ctvRenewActivation: (token, orderCode) => request(`/api/ctv/activations/${encodeURIComponent(orderCode)}/renew`, {
+    method: 'POST', headers: adminHeaders(token), body: JSON.stringify({}),
+  }),
+  ctvRequestRevocation: (token, orderCode, note = '') => request(`/api/ctv/activations/${encodeURIComponent(orderCode)}/revoke-request`, {
+    method: 'POST', headers: adminHeaders(token), body: JSON.stringify({ note }),
+  }),
   ctvGetCustomers: (token) => request('/api/ctv/customers', { headers: adminHeaders(token) }),
   ctvGetTopups: (token) => request('/api/ctv/topups', { headers: adminHeaders(token) }),
   ctvCreateTopup: (token, credits) => request('/api/ctv/topups', {
