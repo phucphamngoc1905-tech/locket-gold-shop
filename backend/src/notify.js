@@ -36,14 +36,34 @@ export async function sendAdminAlert({ webhookUrl, title, description, color = 0
       };
 
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(5000),
-    });
-    const responseText = await res.text().catch(() => '');
-    if (!res.ok) {
+    let response;
+    let responseText = '';
+    let rateLimitWaitMs = 0;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt > 0 && rateLimitWaitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, rateLimitWaitMs));
+      }
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(8000),
+      });
+      responseText = await response.text().catch(() => '');
+      if (response.status !== 429 || attempt > 0) break;
+      const retryHeader = Number(response.headers.get('retry-after'));
+      let bodyRetryAfter = 0;
+      try {
+        bodyRetryAfter = Number(JSON.parse(responseText)?.retry_after || 0);
+      } catch {
+        // Some proxies return an HTML rate-limit page instead of Discord's JSON response.
+      }
+      const retrySeconds = Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : bodyRetryAfter;
+      rateLimitWaitMs = Math.ceil(retrySeconds * 1000);
+      if (!rateLimitWaitMs || rateLimitWaitMs > 10_000) break;
+    }
+
+    if (!response.ok) {
       let remoteMessage = '';
       try {
         const responseJson = JSON.parse(responseText);
@@ -51,13 +71,19 @@ export async function sendAdminAlert({ webhookUrl, title, description, color = 0
       } catch {
         remoteMessage = responseText;
       }
+      const retryHeader = response.headers.get('retry-after');
+      const retryNote = response.status === 429 && retryHeader
+        ? ` Retry-After: ${retryHeader} giây.`
+        : response.status === 429
+          ? ' Webhook đang bị giới hạn tần suất; đợi một lúc rồi thử lại.'
+          : '';
       return {
         ok: false,
-        status: res.status,
-        error: String(remoteMessage || res.statusText || 'Webhook từ chối yêu cầu').slice(0, 300),
+        status: response.status,
+        error: `${String(remoteMessage || response.statusText || 'Webhook từ chối yêu cầu').slice(0, 300)}${retryNote}`,
       };
     }
-    return { ok: true, status: res.status };
+    return { ok: true, status: response.status };
   } catch (err) {
     return { ok: false, error: err?.name === 'TimeoutError' ? 'Webhook quá thời gian phản hồi.' : (err?.message || 'Không kết nối được webhook.') };
   }
