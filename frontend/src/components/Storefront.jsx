@@ -124,15 +124,18 @@ function extractLinks(order) {
   const result = order?.activationResult;
   if (!result || typeof result !== 'object') return [];
   const src = result?.data && typeof result.data === 'object' ? { ...result, ...result.data } : result;
+  const isAndroidOrder = String(order?.os || '').toLowerCase() === 'android';
 
-  const candidates = [
-    { key: 'ios_url', label: 'Link cài đặt DNS (iOS)' },
-    { key: 'mobileconfig_url', label: 'Tải hồ sơ .mobileconfig (iOS)' },
-    { key: 'direct_mobileconfig_url', label: 'Tải trực tiếp .mobileconfig' },
-    { key: 'android_url', label: 'Link tải app Android (.apk)' },
-    { key: 'download_url', label: 'Link tải về' },
-    { key: 'url', label: 'Link kích hoạt' },
-  ];
+  const candidates = isAndroidOrder
+    ? [
+        { key: 'android_url', label: 'Link tải app Android (.apk)' },
+        { key: 'download_url', label: 'Link tải app Android (.apk)' },
+      ]
+    : [
+        { key: 'ios_url', label: 'Link cài đặt DNS (iOS)' },
+        { key: 'mobileconfig_url', label: 'Tải hồ sơ .mobileconfig (iOS)' },
+        { key: 'direct_mobileconfig_url', label: 'Tải trực tiếp .mobileconfig (iOS)' },
+      ];
 
   const seen = new Set();
   const found = [];
@@ -145,14 +148,14 @@ function extractLinks(order) {
   }
 
   // Fallback nếu API trả về short_code / android_short_code
-  if (typeof src.short_code === 'string' && src.short_code) {
+  if (!isAndroidOrder && typeof src.short_code === 'string' && src.short_code) {
     const url = `https://dnss.is-not-a.dev/${src.short_code}`;
     if (!seen.has(url)) {
       seen.add(url);
       found.push({ label: 'Link ngắn cài đặt DNS (iOS)', url });
     }
   }
-  if (typeof src.android_short_code === 'string' && src.android_short_code) {
+  if (isAndroidOrder && typeof src.android_short_code === 'string' && src.android_short_code) {
     const url = `https://dnss.is-not-a.dev/${src.android_short_code}`;
     if (!seen.has(url)) {
       seen.add(url);
@@ -160,12 +163,16 @@ function extractLinks(order) {
     }
   }
 
-  // Fallback quét mọi URL https trong object trả về
+  // Fallback quét URL chỉ khi key hoặc phần mở rộng khớp hệ điều hành của đơn.
   if (found.length === 0) {
     for (const [k, v] of Object.entries(src)) {
-      if (typeof v === 'string' && v.startsWith('http') && !seen.has(v)) {
+      const key = k.toLowerCase();
+      const platformMatch = isAndroidOrder
+        ? (/android|apk/.test(key) || /\.apk(?:$|[?#])/i.test(v))
+        : (/ios|iphone|apple|mobileconfig|dns/.test(key) || /\.mobileconfig(?:$|[?#])/i.test(v));
+      if (typeof v === 'string' && v.startsWith('http') && platformMatch && !seen.has(v)) {
         seen.add(v);
-        found.push({ label: `Link tải (${k})`, url: v });
+        found.push({ label: isAndroidOrder ? `Link tải Android (${k})` : `Link hồ sơ iOS (${k})`, url: v });
       }
     }
   }

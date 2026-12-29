@@ -48,6 +48,7 @@ import {
 } from './store.js';
 import {
   activateLocketGold,
+  createUpstreamShortLink,
   fetchUpstreamPackages,
   lookupLocketProfile,
   normalizeLocketUsername,
@@ -363,6 +364,7 @@ function publicCollaborator(collaborator) {
 function activationLinksFromResult(result, orderOs = '') {
   if (!result || typeof result !== 'object') return [];
   const src = result?.data && typeof result.data === 'object' ? { ...result, ...result.data } : result;
+  const isAndroidOrder = String(orderOs).toLowerCase() === 'android';
   const links = [];
   const seen = new Set();
   const visit = (value, key = '', depth = 0, parentKeys = []) => {
@@ -372,10 +374,13 @@ function activationLinksFromResult(result, orderOs = '') {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || seen.has(url.href)) return;
         const keyPath = [...parentKeys, key].join('_').toLowerCase();
-        if (orderOs === 'android' && key.toLowerCase() === 'short_code' && src.android_short_code) return;
+        if (isAndroidOrder && key.toLowerCase() === 'short_code') return;
         const android = /android|apk/.test(keyPath) || /\.apk(?:$|[?#])/i.test(url.href);
         const ios = /ios|iphone|apple|mobileconfig|dns/.test(keyPath) || /\.mobileconfig(?:$|[?#])/i.test(url.href);
-        const platform = android ? 'Android' : ios ? 'iOS' : orderOs === 'android' ? 'Android' : 'iOS';
+        const detectedPlatform = android ? 'Android' : ios ? 'iOS' : '';
+        const requestedPlatform = isAndroidOrder ? 'Android' : 'iOS';
+        if (orderOs && detectedPlatform !== requestedPlatform) return;
+        const platform = detectedPlatform || requestedPlatform;
         const isMobileconfig = platform === 'iOS';
         seen.add(url.href);
         const label = isMobileconfig
@@ -397,8 +402,8 @@ function activationLinksFromResult(result, orderOs = '') {
   };
   visit(result);
 
-  if (typeof src.short_code === 'string' && src.short_code && !(orderOs === 'android' && src.android_short_code) && !seen.has(`https://dnss.is-not-a.dev/${src.short_code}`)) {
-    const platform = orderOs === 'android' ? 'Android' : 'iOS';
+  if (!isAndroidOrder && typeof src.short_code === 'string' && src.short_code && !seen.has(`https://dnss.is-not-a.dev/${src.short_code}`)) {
+    const platform = 'iOS';
     const fileType = platform === 'Android' ? 'apk' : 'mobileconfig';
     links.push({ label: platform === 'Android' ? 'Android · Link tải APK' : 'iOS · Link mobileconfig', platform, fileType, url: `https://dnss.is-not-a.dev/${encodeURIComponent(src.short_code)}` });
   }
@@ -1178,11 +1183,40 @@ async function processOrderActivation(order, options = {}) {
       .filter(Boolean)
       .join(' | ');
 
-    const result = await activateLocketGold({
+    let result = await activateLocketGold({
       username: order.username,
       packageId: order.packageId,
       note: combinedNote,
     });
+    try {
+      const upstreamData = result?.data && typeof result.data === 'object'
+        ? { ...result, ...result.data }
+        : result;
+      const shortLink = await createUpstreamShortLink({
+        username: order.username,
+        uid: upstreamData?.uid || upstreamData?.user_id || upstreamData?.user?.uid || '',
+        platform: order.os === 'android' ? 'android' : 'ios',
+        apps: order.os === 'android' ? [] : (order.mitmApps?.length ? order.mitmApps : ['locket']),
+      });
+      result = { ...result };
+      if (order.os === 'android') {
+        result.android_url = shortLink.url;
+        result.download_url = shortLink.url;
+        if (shortLink.code) result.android_short_code = shortLink.code;
+      } else {
+        result.ios_url = shortLink.url;
+        result.mobileconfig_url = shortLink.url;
+        if (shortLink.code) result.short_code = shortLink.code;
+      }
+    } catch (linkError) {
+      console.warn(`[ACTIVATION_LINK] Could not create ${order.os || 'ios'} install link for ${order.orderCode}: ${linkError.message}`);
+      const fallbackUrl = order.os === 'android'
+        ? new URL('/download/locket.apk', config.ctvBaseUrl).toString()
+        : new URL(`/locket.mobileconfig?u=${encodeURIComponent(order.username)}`, config.ctvBaseUrl).toString();
+      result = order.os === 'android'
+        ? { ...result, android_url: fallbackUrl, download_url: fallbackUrl }
+        : { ...result, ios_url: fallbackUrl, mobileconfig_url: fallbackUrl };
+    }
     notifyUpstreamLowBalance(settings, result, order, source);
 
     const activatedAt = new Date().toISOString();

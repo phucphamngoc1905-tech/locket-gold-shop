@@ -144,3 +144,39 @@ export async function activateLocketGold({ username, packageId, note = '' }) {
 
   return data;
 }
+
+/**
+ * Create the same platform-specific install/download link exposed by the upstream CTV portal.
+ * This endpoint is public in the reseller portal and deliberately does not use the reseller API key.
+ */
+export async function createUpstreamShortLink({ username, uid = '', platform, apps = [] }) {
+  const isAndroid = platform === 'android';
+  let resolvedUid = String(uid || '').trim();
+  if (!resolvedUid) {
+    const lookupRes = await fetch(`${config.ctvBaseUrl}/api/public/check-user`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: username }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const lookupData = await lookupRes.json().catch(() => ({}));
+    resolvedUid = String(lookupData?.user?.uid || lookupData?.data?.user?.uid || '').trim();
+    if (!lookupRes.ok || !resolvedUid) {
+      throw new Error(lookupData?.detail || lookupData?.error || 'Reseller không tìm thấy UID Locket để tạo link cài đặt.');
+    }
+  }
+
+  const res = await fetch(`${config.ctvBaseUrl}/api/public/short-link`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(isAndroid
+      ? { platform: 'android', username, uid: resolvedUid }
+      : { platform: 'ios', apps: apps.join(','), username, uid: resolvedUid }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || typeof data?.url !== 'string' || !/^https?:\/\//i.test(data.url)) {
+    throw new Error(data?.detail || data?.error || `Reseller không tạo được link ${isAndroid ? 'Android' : 'iOS'} (HTTP ${res.status}).`);
+  }
+  return data;
+}
