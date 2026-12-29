@@ -35,41 +35,6 @@ const EMPTY_COUPON = {
 
 const COLLABORATOR_PERMISSION_OPTIONS = [
   {
-    id: 'orders.read',
-    label: 'Xem đơn hàng',
-    description: 'Xem danh sách, trạng thái, thông tin khách và liên hệ.',
-  },
-  {
-    id: 'orders.manage',
-    label: 'Xử lý đơn hàng',
-    description: 'Duyệt/kích hoạt, thử lại và hủy đơn. Tự bao gồm quyền xem đơn.',
-  },
-  {
-    id: 'orders.finance',
-    label: 'Xem doanh thu và giá vốn',
-    description: 'Xem giá đơn, doanh thu, giá vốn và lợi nhuận trong trang đơn hàng.',
-  },
-  {
-    id: 'orders.export',
-    label: 'Xuất CSV đơn hàng',
-    description: 'Tải thông tin đơn, liên hệ, doanh thu và giá vốn ra tệp CSV.',
-  },
-  {
-    id: 'packages.manage',
-    label: 'Quản lý bảng giá',
-    description: 'Sửa giá bán, giá vốn và trạng thái hiển thị gói.',
-  },
-  {
-    id: 'coupons.manage',
-    label: 'Quản lý voucher',
-    description: 'Tạo, sửa, bật/tắt và xóa mã giảm giá.',
-  },
-  {
-    id: 'webhooks.read',
-    label: 'Xem nhật ký webhook',
-    description: 'Xem trạng thái giao dịch và payload webhook đã lưu.',
-  },
-  {
     id: 'ctv.overview',
     label: 'Tổng quan CTV',
     description: 'Xem lượt kích hoạt, khách, doanh thu và biểu đồ 7 ngày.',
@@ -87,7 +52,7 @@ const COLLABORATOR_PERMISSION_OPTIONS = [
   {
     id: 'ctv.topup',
     label: 'Nạp lượt',
-    description: 'Tạo QR/PayOS và xem lịch sử webhook cộng lượt.',
+    description: 'Tạo mã QR/SePay và xem lịch sử cộng lượt.',
   },
   {
     id: 'ctv.pricing',
@@ -124,13 +89,7 @@ const DEFAULT_CTV_PERMISSIONS = [
 function hasPermission(principal, permission) {
   if (principal?.role === 'admin') return true;
   const permissions = new Set(principal?.permissions || []);
-  if (permissions.has(permission)) return true;
-  const impliedPermissions = {
-    'orders.read': ['orders.manage', 'orders.finance', 'orders.export'],
-    'packages.read': ['packages.manage'],
-    'coupons.read': ['coupons.manage'],
-  };
-  return (impliedPermissions[permission] || []).some((item) => permissions.has(item));
+  return permissions.has(permission);
 }
 
 function firstAllowedTab(principal) {
@@ -498,7 +457,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
     setMessage({ type: '', text: '' });
     try {
       await api.adminUpdateSettings(token, settings);
-      setMessage({ type: 'success', text: 'Đã lưu cấu hình cửa hàng, VietQR, PayOS & thông báo.' });
+      setMessage({ type: 'success', text: 'Đã lưu cấu hình cửa hàng, VietQR, SePay & thông báo.' });
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
     }
@@ -1289,7 +1248,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
 
       {tab === 'settings' && principal.role === 'admin' && settings && (
         <form className="card" onSubmit={saveShopSettings} style={{ maxWidth: 600 }}>
-          <h2 className="section-title">Cấu hình tài khoản, VietQR, PayOS & Thông báo</h2>
+          <h2 className="section-title">Cấu hình tài khoản, VietQR, SePay & Thông báo</h2>
           <div className="field">
             <label>Tên Shop</label>
             <input
@@ -1388,47 +1347,6 @@ export default function AdminDashboard({ mode = 'admin' }) {
               value={settings.googleClientId || ''}
               onChange={(e) => setSettings({ ...settings, googleClientId: e.target.value })}
             />
-          </div>
-          <div className="field">
-            <label>PayOS Client ID</label>
-            <input
-              className="input mono"
-              placeholder="Client ID từ my.payos.vn..."
-              value={settings.payosClientId || ''}
-              onChange={(e) => setSettings({ ...settings, payosClientId: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>PayOS API Key</label>
-            <input
-              className="input mono"
-              placeholder="API Key từ my.payos.vn..."
-              value={settings.payosApiKey || ''}
-              onChange={(e) => setSettings({ ...settings, payosApiKey: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>PayOS Checksum Key</label>
-            <input
-              className="input mono"
-              placeholder="Checksum Key từ my.payos.vn..."
-              value={settings.payosChecksumKey || ''}
-              onChange={(e) => setSettings({ ...settings, payosChecksumKey: e.target.value })}
-            />
-          </div>
-          <div
-            className="alert"
-            style={{
-              background: 'var(--bg-soft)',
-              border: '1px solid var(--border)',
-              color: 'var(--muted)',
-              fontSize: 12.5,
-            }}
-          >
-            <strong style={{ color: 'var(--text)' }}>Webhook PayOS:</strong>
-            <div className="mono" style={{ marginTop: 4, color: 'var(--gold-strong)', wordBreak: 'break-all' }}>
-              {window.location.origin}/api/webhook/payos
-            </div>
           </div>
           <div className="field">
             <label>Webhook Secret (SePay API Key)</label>

@@ -34,7 +34,6 @@ function buildQuery(params = {}) {
 
 export const api = {
   getShopInfo: () => request('/api/shop-info'),
-  getAuthConfig: () => request('/api/auth/config'),
   getPackages: () => request('/api/packages'),
   getOrderEligibility: (username, token = '') =>
     request(`/api/orders/eligibility?username=${encodeURIComponent(username)}`, {
@@ -62,20 +61,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ idToken }),
     }),
-  firebaseLogin: (idToken, name = '') =>
+  firebaseLogin: (idToken) =>
     request('/api/auth/firebase', {
       method: 'POST',
-      body: JSON.stringify({ idToken, name }),
-    }),
-  sendPhoneOtp: (phone) =>
-    request('/api/auth/phone/send-otp', {
-      method: 'POST',
-      body: JSON.stringify({ phone }),
-    }),
-  verifyPhoneOtp: (payload) =>
-    request('/api/auth/phone/verify-otp', {
-      method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ idToken }),
     }),
   getMe: (token) =>
     request('/api/auth/me', {

@@ -21,9 +21,7 @@ import {
   findCouponByCode,
   findCollaboratorById,
   findCollaboratorTopupByCode,
-  findCollaboratorTopupByPayosCode,
   findOrderByCode,
-  findOrderByPayosCode,
   findUserById,
   findUserByIdentifier,
   getCoupons,
@@ -42,7 +40,6 @@ import {
   saveRetailPackages,
   saveSettings,
   updateCollaborator,
-  updateCollaboratorTopup,
   updateOrder,
   upsertCoupon,
 } from './store.js';
@@ -52,7 +49,6 @@ import {
   lookupLocketProfile,
   normalizeLocketUsername,
 } from './ctvClient.js';
-import { createPayosPaymentLink, verifyPayosWebhookSignature } from './payos.js';
 
 const app = express();
 
@@ -177,13 +173,6 @@ const TOKEN_SECRET =
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 const COLLABORATOR_PERMISSIONS = new Set([
-  'orders.read',
-  'orders.manage',
-  'orders.finance',
-  'orders.export',
-  'packages.manage',
-  'coupons.manage',
-  'webhooks.read',
   'ctv.overview',
   'ctv.activate',
   'ctv.customers',
@@ -304,21 +293,20 @@ function requireAdmin(req, res, next) {
 
 function hasStaffPermission(principal, permission) {
   if (principal?.role === 'admin') return true;
+  if (!COLLABORATOR_PERMISSIONS.has(permission)) return false;
   const permissions = new Set(principal?.permissions || []);
-  if (permissions.has(permission)) return true;
-  const impliedPermissions = {
-    'orders.read': ['orders.manage', 'orders.finance', 'orders.export'],
-    'packages.read': ['packages.manage'],
-    'coupons.read': ['coupons.manage'],
-  };
-  return (impliedPermissions[permission] || []).some((item) => permissions.has(item));
+  return permissions.has(permission);
+}
+
+function safeCollaboratorPermissions(permissions) {
+  return [...new Set((Array.isArray(permissions) ? permissions : []).filter((permission) => COLLABORATOR_PERMISSIONS.has(permission)))];
 }
 
 function publicCollaborator(collaborator) {
   return {
     id: collaborator.id,
     displayName: collaborator.displayName,
-    permissions: collaborator.permissions || [],
+    permissions: safeCollaboratorPermissions(collaborator.permissions),
     creditBalance: Number(collaborator.creditBalance || 0),
     priceOverrides: collaborator.priceOverrides || {},
     customization: collaborator.customization || {},
@@ -356,7 +344,7 @@ async function resolveAdminPrincipal(req) {
     role: 'collaborator',
     id: collaborator.id,
     displayName: collaborator.displayName,
-    permissions: collaborator.permissions || [],
+    permissions: safeCollaboratorPermissions(collaborator.permissions),
     creditBalance: Number(collaborator.creditBalance || 0),
   };
 }
@@ -561,30 +549,6 @@ app.post(
   })
 );
 
-const otpStore = new Map();
-
-function normalizePhone(raw) {
-  let digits = String(raw || '').replace(/[^\d+]/g, '');
-  if (digits.startsWith('+84')) digits = `0${digits.slice(3)}`;
-  if (digits.startsWith('84') && digits.length >= 11) digits = `0${digits.slice(2)}`;
-  return digits;
-}
-
-app.get(
-  '/api/auth/config',
-  asyncHandler(async (_req, res) => {
-    const settings = await getSettings();
-    const googleClientId = settings.googleClientId || config.googleClientId || '';
-    const smsEnabled = Boolean(config.esms.apiKey && config.esms.secretKey);
-    res.json({
-      firebaseEnabled: Boolean(config.firebaseApiKey),
-      googleEnabled: Boolean(googleClientId),
-      googleClientId,
-      smsEnabled,
-    });
-  })
-);
-
 app.post(
   '/api/auth/firebase',
   authLimiter,
@@ -610,18 +574,15 @@ app.post(
         return res.status(401).json({ error: 'Xác thực Firebase thất bại hoặc token hết hạn.' });
       }
 
-      const identifier = (
-        fbUser.email ||
-        (fbUser.phoneNumber ? normalizePhone(fbUser.phoneNumber) : '') ||
-        fbUser.localId
-      )
-        .trim()
-        .toLowerCase();
+      const identifier = String(fbUser.email || '').trim().toLowerCase();
+      if (!identifier) {
+        return res.status(401).json({ error: 'Tài khoản Google cần có email để đăng nhập.' });
+      }
 
       const displayName =
         String(name || '').trim() ||
         fbUser.displayName ||
-        (fbUser.email ? fbUser.email.split('@')[0] : `Khách ${identifier.slice(-4)}`);
+        identifier.split('@')[0];
 
       let user = await findUserByIdentifier(identifier);
       if (!user) {
@@ -629,9 +590,8 @@ app.post(
           id: `usr_${crypto.randomBytes(6).toString('hex')}`,
           name: displayName,
           identifier,
-          provider: fbUser.phoneNumber ? 'firebase_phone' : 'firebase_google',
+          provider: 'firebase_google',
           firebaseUid: fbUser.localId,
-          phoneVerified: Boolean(fbUser.phoneNumber),
           passwordHash: '',
           createdAt: new Date().toISOString(),
         });
@@ -645,7 +605,6 @@ app.post(
           name: user.name,
           identifier: user.identifier,
           provider: user.provider,
-          phoneVerified: Boolean(user.phoneVerified),
         },
       });
     } catch {
@@ -690,7 +649,6 @@ app.post(
           identifier: email,
           provider: 'google',
           googleSub: payload.sub,
-          phoneVerified: false,
           passwordHash: '',
           createdAt: new Date().toISOString(),
         });
@@ -704,121 +662,11 @@ app.post(
           name: user.name,
           identifier: user.identifier,
           provider: user.provider || 'local',
-          phoneVerified: Boolean(user.phoneVerified),
         },
       });
     } catch {
       return res.status(502).json({ error: 'Không thể kết nối máy chủ xác thực Google.' });
     }
-  })
-);
-
-app.post(
-  '/api/auth/phone/send-otp',
-  authLimiter,
-  asyncHandler(async (req, res) => {
-    const phone = normalizePhone(req.body?.phone);
-    if (!/^0[35789]\d{8}$/.test(phone)) {
-      return res.status(400).json({ error: 'Số điện thoại Việt Nam không hợp lệ (VD: 09xxxxxxxx).' });
-    }
-
-    if (!config.esms.apiKey || !config.esms.secretKey) {
-      return res.status(503).json({
-        error:
-          'Chưa cấu hình dịch vụ SMS OTP (ESMS_API_KEY / ESMS_SECRET_KEY) trên server. Vui lòng dùng Đăng nhập Google hoặc Email/Mật khẩu.',
-      });
-    }
-
-    const existing = otpStore.get(phone);
-    if (existing && Date.now() - existing.sentAt < 45_000) {
-      return res.status(429).json({ error: 'Vui lòng chờ 45 giây trước khi gửi lại mã OTP.' });
-    }
-
-    const otp = String(crypto.randomInt(100000, 999999));
-    otpStore.set(phone, {
-      otp,
-      expiresAt: Date.now() + 5 * 60 * 1000,
-      sentAt: Date.now(),
-      attempts: 0,
-    });
-
-    try {
-      const smsRes = await fetch(
-        'https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ApiKey: config.esms.apiKey,
-            SecretKey: config.esms.secretKey,
-            Phone: phone,
-            Content: `Ma xac thuc Locket Gold Store cua ban la: ${otp}. Hieu luc 5 phut.`,
-            SmsType: '2',
-            Brandname: config.esms.brandname,
-          }),
-          signal: AbortSignal.timeout(10000),
-        }
-      );
-      const smsData = await smsRes.json().catch(() => ({}));
-      if (!smsRes.ok || String(smsData.CodeResult) !== '100') {
-        otpStore.delete(phone);
-        return res.status(502).json({ error: smsData.ErrorMessage || 'Gửi SMS OTP thất bại.' });
-      }
-      return res.json({ ok: true, message: 'Đã gửi mã OTP về số điện thoại của bạn.' });
-    } catch {
-      otpStore.delete(phone);
-      return res.status(502).json({ error: 'Không thể kết nối cổng gửi SMS.' });
-    }
-  })
-);
-
-app.post(
-  '/api/auth/phone/verify-otp',
-  authLimiter,
-  asyncHandler(async (req, res) => {
-    const phone = normalizePhone(req.body?.phone);
-    const otp = String(req.body?.otp || '').trim();
-    const cleanName = String(req.body?.name || '').trim();
-
-    const record = otpStore.get(phone);
-    if (!record || Date.now() > record.expiresAt) {
-      otpStore.delete(phone);
-      return res.status(400).json({ error: 'Mã OTP đã hết hạn hoặc chưa được gửi.' });
-    }
-    if (record.attempts >= 5) {
-      otpStore.delete(phone);
-      return res.status(429).json({ error: 'Nhập sai quá 5 lần. Vui lòng gửi lại mã OTP mới.' });
-    }
-    if (!safeEqual(record.otp, otp)) {
-      record.attempts += 1;
-      return res.status(401).json({ error: 'Mã OTP không chính xác.' });
-    }
-
-    otpStore.delete(phone);
-    let user = await findUserByIdentifier(phone);
-    if (!user) {
-      user = await createUser({
-        id: `usr_${crypto.randomBytes(6).toString('hex')}`,
-        name: cleanName.length >= 2 ? cleanName : `Khách ${phone.slice(-4)}`,
-        identifier: phone,
-        provider: 'phone',
-        phoneVerified: true,
-        passwordHash: '',
-        createdAt: new Date().toISOString(),
-      });
-    }
-
-    const token = signUserToken(user);
-    return res.json({
-      token,
-      user: {
-        id: user.id,
-        name: user.name,
-        identifier: user.identifier,
-        provider: user.provider || 'phone',
-        phoneVerified: true,
-      },
-    });
   })
 );
 
@@ -999,7 +847,6 @@ app.post(
           )
         : [];
     const orderCode = generateOrderCode();
-    const payosOrderCode = Number(`${Date.now().toString().slice(-7)}${crypto.randomInt(10, 99)}`);
     const settings = await getSettings();
     const expireMinutes = Math.max(5, Math.min(1440, Number(settings.orderExpireMinutes || 60)));
 
@@ -1010,34 +857,6 @@ app.post(
       amount: finalAmount,
       orderCode,
     });
-    let checkoutUrl = '';
-
-    const payosClientId = settings.payosClientId || config.payos.clientId;
-    const payosApiKey = settings.payosApiKey || config.payos.apiKey;
-    const payosChecksumKey = settings.payosChecksumKey || config.payos.checksumKey;
-
-    if (finalAmount > 0 && payosClientId && payosApiKey && payosChecksumKey) {
-      try {
-        const origin = `${req.protocol}://${req.get('host')}`;
-        const payosData = await createPayosPaymentLink({
-          clientId: payosClientId,
-          apiKey: payosApiKey,
-          checksumKey: payosChecksumKey,
-          orderCodeNum: payosOrderCode,
-          amount: finalAmount,
-          description: orderCode,
-          returnUrl: `${origin}/?order=${orderCode}`,
-          cancelUrl: `${origin}/?order=${orderCode}`,
-        });
-        checkoutUrl = payosData.checkoutUrl || '';
-        if (payosData.qrCode) {
-          qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(payosData.qrCode)}`;
-        }
-      } catch {
-        // Fallback sang VietQR nếu PayOS tạm lỗi
-      }
-    }
-
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     const paymentExpiresAt =
@@ -1045,7 +864,6 @@ app.post(
 
     const order = {
       orderCode,
-      payosOrderCode,
       userId: authUser.id,
       username,
       rawInput: String(locketInput || '').trim(),
@@ -1068,7 +886,6 @@ app.post(
         bankAccountName: settings.bankAccountName,
         transferContent: orderCode,
         qrUrl,
-        checkoutUrl,
       },
       activationResult: null,
       activationError: null,
@@ -1308,7 +1125,7 @@ app.post(
         role: 'collaborator',
         id: loggedInCollaborator.id,
         displayName: loggedInCollaborator.displayName,
-        permissions: loggedInCollaborator.permissions || [],
+        permissions: safeCollaboratorPermissions(loggedInCollaborator.permissions),
       },
     });
   })
@@ -1570,44 +1387,17 @@ app.post(
     const unitPrice = ctvTopupUnitPrice(credits);
     const amount = credits * unitPrice;
     const orderCode = `CTV${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const payosOrderCode = Number(`${Date.now().toString().slice(-7)}${crypto.randomInt(10, 99)}`);
     const settings = await getSettings();
     const expireMinutes = Math.max(5, Math.min(1440, Number(settings.orderExpireMinutes || 60)));
     const now = new Date();
     const paymentExpiresAt = new Date(now.getTime() + expireMinutes * 60 * 1000).toISOString();
-    let qrUrl = buildVietQrUrl({ bankId: settings.bankId, bankAccount: settings.bankAccount, bankAccountName: settings.bankAccountName, amount, orderCode });
-    let checkoutUrl = '';
-    const clientId = settings.payosClientId || config.payos.clientId;
-    const apiKey = settings.payosApiKey || config.payos.apiKey;
-    const checksumKey = settings.payosChecksumKey || config.payos.checksumKey;
-    const payosConfigured = Boolean(clientId && apiKey && checksumKey);
-    let topup = await createCollaboratorTopup({
-      orderCode, payosOrderCode: payosConfigured ? payosOrderCode : null, collaboratorId: req.adminPrincipal.id, credits, amount,
-      status: 'pending_payment', payment: { bankId: settings.bankId, bankAccount: settings.bankAccount, bankAccountName: settings.bankAccountName, qrUrl, checkoutUrl, transferContent: orderCode },
+    const qrUrl = buildVietQrUrl({ bankId: settings.bankId, bankAccount: settings.bankAccount, bankAccountName: settings.bankAccountName, amount, orderCode });
+    const topup = await createCollaboratorTopup({
+      orderCode, collaboratorId: req.adminPrincipal.id, credits, amount,
+      status: 'pending_payment', payment: { bankId: settings.bankId, bankAccount: settings.bankAccount, bankAccountName: settings.bankAccountName, qrUrl, transferContent: orderCode },
       createdAt: now.toISOString(), updatedAt: now.toISOString(), paymentExpiresAt,
     });
-    if (payosConfigured) {
-      try {
-        const origin = `${req.protocol}://${req.get('host')}`;
-        const payment = await createPayosPaymentLink({
-          clientId, apiKey, checksumKey, orderCodeNum: payosOrderCode, amount,
-          description: orderCode, returnUrl: `${origin}/ctv?topup=${orderCode}`, cancelUrl: `${origin}/ctv?topup=${orderCode}`,
-        });
-        checkoutUrl = payment.checkoutUrl || '';
-        if (payment.qrCode) qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(payment.qrCode)}`;
-        topup = await updateCollaboratorTopup(orderCode, {
-          payment: { ...topup.payment, qrUrl, checkoutUrl },
-          payosOrderCode,
-        });
-      } catch {
-        // Keep VietQR as fallback when PayOS is unavailable.
-        topup = await updateCollaboratorTopup(orderCode, {
-          payment: { ...topup.payment, qrUrl, checkoutUrl: '' },
-          payosOrderCode: null,
-        });
-      }
-    }
-    return res.status(201).json({ topup, unitPrice, qrUrl, checkoutUrl, expiresAt: paymentExpiresAt });
+    return res.status(201).json({ topup, unitPrice, qrUrl, expiresAt: paymentExpiresAt });
   })
 );
 
@@ -2199,9 +1989,6 @@ app.put(
       supportZalo,
       googleClientId,
       webhookSecret,
-      payosClientId,
-      payosApiKey,
-      payosChecksumKey,
       discordWebhookUrl,
       orderExpireMinutes,
       warrantyNote,
@@ -2216,9 +2003,6 @@ app.put(
       ...(supportZalo !== undefined ? { supportZalo: String(supportZalo).trim() } : {}),
       ...(googleClientId !== undefined ? { googleClientId: String(googleClientId).trim() } : {}),
       ...(webhookSecret !== undefined ? { webhookSecret: String(webhookSecret).trim() } : {}),
-      ...(payosClientId !== undefined ? { payosClientId: String(payosClientId).trim() } : {}),
-      ...(payosApiKey !== undefined ? { payosApiKey: String(payosApiKey).trim() } : {}),
-      ...(payosChecksumKey !== undefined ? { payosChecksumKey: String(payosChecksumKey).trim() } : {}),
       ...(discordWebhookUrl !== undefined
         ? { discordWebhookUrl: String(discordWebhookUrl).trim() }
         : {}),
@@ -2254,112 +2038,6 @@ app.post(
 );
 
 // ---------- Payment Webhooks ----------
-
-app.post(
-  '/api/webhook/payos',
-  asyncHandler(async (req, res) => {
-    const settings = await getSettings();
-    const checksumKey = settings.payosChecksumKey || config.payos.checksumKey || '';
-
-    if (checksumKey && !verifyPayosWebhookSignature(req.body, checksumKey)) {
-      await addWebhookLog({
-        provider: 'payos',
-        status: 'rejected',
-        message: 'Invalid PayOS webhook signature',
-        payload: summarizePayload(req.body),
-      });
-      return res.status(401).json({ error: 'Invalid PayOS webhook signature' });
-    }
-
-    const data = req.body?.data;
-    if (!data || (req.body?.code !== '00' && req.body?.success !== true)) {
-      await addWebhookLog({
-        provider: 'payos',
-        status: 'ignored',
-        message: 'Non-success PayOS webhook event',
-        payload: summarizePayload(req.body),
-      });
-      return res.json({ ok: true, ignored: true });
-    }
-
-    const numericCode = Number(data.orderCode);
-    const amount = Number(data.amount || 0);
-    const desc = String(data.description || '').toUpperCase();
-    const match = desc.match(/\b(?:LG[A-F0-9]{6}|CTV[A-F0-9]{6})\b/);
-
-    const order =
-      (await findOrderByPayosCode(numericCode)) ||
-      (match ? await findOrderByCode(match[0]) : null);
-
-    const collaboratorTopup =
-      !order && (await findCollaboratorTopupByPayosCode(numericCode)) ||
-      (!order && match ? await findCollaboratorTopupByCode(match[0]) : null);
-
-    if (collaboratorTopup) {
-      const completed = await completeCollaboratorTopup(collaboratorTopup.orderCode, amount, 'PayOS');
-      await addWebhookLog({
-        provider: 'payos',
-        orderCode: collaboratorTopup.orderCode,
-        amount,
-        status: completed.ok ? (completed.duplicate ? 'duplicate' : 'credited') : 'ignored',
-        message: completed.ok ? `Đã cộng ${collaboratorTopup.credits} lượt cho CTV.` : completed.reason,
-        payload: summarizePayload(req.body),
-      });
-      return res.json({ ok: true, credited: completed.ok, duplicate: Boolean(completed.duplicate), orderCode: collaboratorTopup.orderCode });
-    }
-
-    if (!order || order.status === 'activated') {
-      await addWebhookLog({
-        provider: 'payos',
-        orderCode: order?.orderCode || match?.[0] || null,
-        amount,
-        status: 'ignored',
-        message: order ? 'Order already activated' : 'Order not found',
-        payload: summarizePayload(req.body),
-      });
-      return res.json({ ok: true, ignored: true });
-    }
-
-    if (amount < order.amount) {
-      await addWebhookLog({
-        provider: 'payos',
-        orderCode: order.orderCode,
-        amount,
-        status: 'ignored',
-        message: `Insufficient amount (${amount} < ${order.amount})`,
-        payload: summarizePayload(req.body),
-      });
-      return res.json({ ok: true, ignored: true, reason: 'Insufficient amount' });
-    }
-
-    try {
-      const updated = await processOrderActivation(order, {
-        adminNote: 'Auto-approved via PayOS webhook',
-        paid: true,
-        source: 'payos',
-      });
-      await addWebhookLog({
-        provider: 'payos',
-        orderCode: updated.orderCode,
-        amount,
-        status: 'activated',
-        message: 'Activated successfully via PayOS',
-        payload: summarizePayload(req.body),
-      });
-      return res.json({ ok: true, orderCode: updated.orderCode, activated: true });
-    } catch (err) {
-      await addWebhookLog({
-        provider: 'payos',
-        orderCode: order.orderCode,
-        amount,
-        status: 'paid_retry',
-        message: `Paid via PayOS, activation failed: ${err.message}`,
-        payload: summarizePayload(req.body),
-      });
-      return res.status(502).json({ ok: false, error: err.message, paidPendingRetry: true });
-    }
-  })
-);
 
 function parseAmountFromBankText(rawText) {
   const text = String(rawText || '');

@@ -27,11 +27,5 @@ services:
         sync: false
       - key: WEBHOOK_SECRET
         sync: false
-      - key: PAYOS_CLIENT_ID
-        sync: false
-      - key: PAYOS_API_KEY
-        sync: false
-      - key: PAYOS_CHECKSUM_KEY
-        sync: false
       - key: DISCORD_WEBHOOK_URL
         sync: false

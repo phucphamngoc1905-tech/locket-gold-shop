@@ -53,9 +53,6 @@ function defaultSettingsObj() {
     supportZalo: '',
     googleClientId: config.googleClientId,
     webhookSecret: config.webhookSecret,
-    payosClientId: config.payos.clientId,
-    payosApiKey: config.payos.apiKey,
-    payosChecksumKey: config.payos.checksumKey,
     discordWebhookUrl: config.discordWebhookUrl || '',
     orderExpireMinutes: 60,
     warrantyNote: 'Bảo hành đầy đủ theo thời hạn gói. Hỗ trợ tải lại hồ sơ miễn phí khi đổi máy.',
@@ -72,10 +69,6 @@ function mapOrderRow(row) {
   if (!row) return null;
   return {
     orderCode: row.order_code,
-    payosOrderCode:
-      row.payos_order_code !== null && row.payos_order_code !== undefined
-        ? Number(row.payos_order_code)
-        : null,
     userId: row.user_id || null,
     username: row.username,
     rawInput: row.raw_input || '',
@@ -131,7 +124,6 @@ function mapUserRow(row) {
     provider: row.provider || 'local',
     firebaseUid: row.firebase_uid || '',
     googleSub: row.google_sub || '',
-    phoneVerified: Boolean(row.phone_verified),
     passwordHash: row.password_hash || '',
     createdAt: toIso(row.created_at),
   };
@@ -160,7 +152,6 @@ function mapCollaboratorTopupRow(row) {
   if (!row) return null;
   return {
     orderCode: row.order_code,
-    payosOrderCode: row.payos_order_code ? Number(row.payos_order_code) : null,
     collaboratorId: row.collaborator_id,
     credits: Number(row.credits || 0),
     amount: Number(row.amount || 0),
@@ -284,23 +275,6 @@ export async function findOrderByCode(orderCode) {
   return readJson(ORDERS_FILE, []).find((o) => o.orderCode === normalized) || null;
 }
 
-export async function findOrderByPayosCode(payosOrderCode) {
-  const num = Number(payosOrderCode);
-  if (!Number.isFinite(num) || num <= 0) return null;
-  if (isDatabaseConfigured()) {
-    const { rows } = await getPool().query(
-      'SELECT * FROM orders WHERE payos_order_code = $1 LIMIT 1',
-      [num]
-    );
-    return mapOrderRow(rows[0]);
-  }
-  return (
-    readJson(ORDERS_FILE, []).find(
-      (o) => o.payosOrderCode && Number(o.payosOrderCode) === num
-    ) || null
-  );
-}
-
 export async function createCollaboratorTopup(topup) {
   const normalized = {
     ...topup,
@@ -312,9 +286,9 @@ export async function createCollaboratorTopup(topup) {
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query(
       `INSERT INTO collaborator_topups
-       (order_code, payos_order_code, collaborator_id, credits, amount, status, payment, created_at, updated_at, payment_expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10) RETURNING *`,
-      [normalized.orderCode, normalized.payosOrderCode ?? null, normalized.collaboratorId, normalized.credits,
+       (order_code, collaborator_id, credits, amount, status, payment, created_at, updated_at, payment_expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9) RETURNING *`,
+      [normalized.orderCode, normalized.collaboratorId, normalized.credits,
         normalized.amount, normalized.status, JSON.stringify(normalized.payment), normalized.createdAt,
         normalized.updatedAt, normalized.paymentExpiresAt ?? null]
     );
@@ -336,23 +310,12 @@ export async function findCollaboratorTopupByCode(orderCode) {
   return readJson(COLLABORATOR_TOPUPS_FILE, []).find((item) => item.orderCode === normalized) || null;
 }
 
-export async function findCollaboratorTopupByPayosCode(payosOrderCode) {
-  const numeric = Number(payosOrderCode);
-  if (!Number.isFinite(numeric) || numeric <= 0) return null;
-  if (isDatabaseConfigured()) {
-    const { rows } = await getPool().query('SELECT * FROM collaborator_topups WHERE payos_order_code = $1 LIMIT 1', [numeric]);
-    return mapCollaboratorTopupRow(rows[0]);
-  }
-  return readJson(COLLABORATOR_TOPUPS_FILE, []).find((item) => Number(item.payosOrderCode) === numeric) || null;
-}
-
 export async function updateCollaboratorTopup(orderCode, patch) {
   const normalized = String(orderCode || '').trim().toUpperCase();
   if (isDatabaseConfigured()) {
     const fields = [];
     const values = [];
     const allowed = {
-      payosOrderCode: ['payos_order_code', (value) => value ?? null],
       payment: ['payment', (value) => JSON.stringify(value || {}), '::jsonb'],
       status: ['status', (value) => String(value)],
       paidAt: ['paid_at', (value) => value ?? null],
@@ -639,21 +602,20 @@ export async function createOrder(order) {
 
       const { rows } = await client.query(
         `INSERT INTO orders (
-          order_code, payos_order_code, user_id, username, raw_input, package_id, package_name,
+          order_code, user_id, username, raw_input, package_id, package_name,
           days, original_amount, coupon_code, discount_amount, amount, cost_price,
           os, mitm_apps, contact, note, status, payment,
           activation_result, activation_error, retry_count, collaborator_id, credit_cost,
           created_at, updated_at, paid_at, activated_at, expires_at, payment_expires_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, $10, $11, $12, $13,
-          $14, $15::jsonb, $16, $17, $18, $19::jsonb,
-          $20::jsonb, $21, $22, $23, $24,
-          $25, $26, $27, $28, $29, $30
+          $1, $2, $3, $4, $5, $6,
+          $7, $8, $9, $10, $11, $12,
+          $13, $14::jsonb, $15, $16, $17, $18::jsonb,
+          $19::jsonb, $20, $21, $22, $23,
+          $24, $25, $26, $27, $28, $29
         ) RETURNING *`,
         [
           order.orderCode,
-          order.payosOrderCode ?? null,
           order.userId ?? null,
           order.username,
           order.rawInput || '',
@@ -839,11 +801,14 @@ export async function saveRetailPackages(packages) {
 
 export async function getSettings() {
   const defaults = defaultSettingsObj();
+  let settings;
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query("SELECT value FROM settings WHERE key = 'shop' LIMIT 1");
-    return { ...defaults, ...(rows[0]?.value || {}) };
+    settings = { ...defaults, ...(rows[0]?.value || {}) };
+  } else {
+    settings = { ...defaults, ...readJson(SETTINGS_FILE, defaults) };
   }
-  return { ...defaults, ...readJson(SETTINGS_FILE, defaults) };
+  return Object.fromEntries(Object.keys(defaults).map((key) => [key, settings[key]]));
 }
 
 export async function saveSettings(patch) {
@@ -895,8 +860,8 @@ export async function findUserById(id) {
 export async function createUser(user) {
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query(
-      `INSERT INTO users (id, name, identifier, provider, firebase_uid, google_sub, phone_verified, password_hash, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO users (id, name, identifier, provider, firebase_uid, google_sub, password_hash, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
       [
         user.id,
@@ -905,7 +870,6 @@ export async function createUser(user) {
         user.provider || 'local',
         user.firebaseUid || null,
         user.googleSub || null,
-        Boolean(user.phoneVerified),
         user.passwordHash || '',
         user.createdAt || new Date().toISOString(),
       ]

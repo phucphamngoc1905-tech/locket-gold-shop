@@ -370,13 +370,13 @@ export default function CollaboratorPortal() {
       </Panel>}
 
       {tab === 'topup' && permissionSet.has('ctv.topup') && <div className="layout-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', alignItems: 'start' }}>
-        <Panel title="Nạp lượt qua QR / PayOS" subtitle="Webhook thanh toán của shop tự cộng lượt vào tài khoản CTV.">
+        <Panel title="Nạp lượt qua QR / SePay" subtitle="Webhook SePay tự cộng lượt vào tài khoản CTV sau khi nhận thanh toán.">
           <form onSubmit={createTopup}>
             <div className="field"><label>Số lượt</label><input className="input" type="number" min="1" max="10000" required value={topupCredits} onChange={(event) => setTopupCredits(event.target.value)} /></div>
             <div style={{ display: 'grid', gap: 7, padding: 13, borderRadius: 10, background: 'var(--bg-soft)', marginBottom: 14, fontSize: 13 }}><span>Đơn giá theo bậc: <strong>{formatVnd(Number(topupCredits) >= 100 ? 2500 : Number(topupCredits) >= 70 ? 3000 : Number(topupCredits) >= 50 ? 3500 : Number(topupCredits) >= 30 ? 4000 : Number(topupCredits) >= 10 ? 4500 : 5000)} / lượt</strong></span><span>Tổng thanh toán: <strong style={{ color: 'var(--gold-strong)', fontSize: 17 }}>{formatVnd(Number(topupCredits) * (Number(topupCredits) >= 100 ? 2500 : Number(topupCredits) >= 70 ? 3000 : Number(topupCredits) >= 50 ? 3500 : Number(topupCredits) >= 30 ? 4000 : Number(topupCredits) >= 10 ? 4500 : 5000))}</strong></span></div>
             <button className="btn btn-gold" type="submit" disabled={busy} style={{ width: '100%' }}>Tạo mã nạp</button>
           </form>
-          {payment && <div style={{ marginTop: 16, padding: 14, border: '1px solid var(--border)', borderRadius: 12, textAlign: 'center' }}><strong>Mã chuyển khoản: <span className="mono">{payment.topup.orderCode}</span></strong>{payment.qrUrl && <img src={payment.qrUrl} alt="QR thanh toán" style={{ display: 'block', width: 230, maxWidth: '100%', margin: '12px auto', borderRadius: 10 }} />}{payment.checkoutUrl && <a className="btn btn-gold" href={payment.checkoutUrl} target="_blank" rel="noreferrer">Mở PayOS</a>}<p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 0 }}>Chuyển đúng số tiền và giữ nguyên nội dung để webhook đối soát.</p></div>}
+          {payment && <div style={{ marginTop: 16, padding: 14, border: '1px solid var(--border)', borderRadius: 12, textAlign: 'center' }}><strong>Mã chuyển khoản: <span className="mono">{payment.topup.orderCode}</span></strong>{payment.qrUrl && <img src={payment.qrUrl} alt="QR thanh toán" style={{ display: 'block', width: 230, maxWidth: '100%', margin: '12px auto', borderRadius: 10 }} />}<p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 0 }}>Quét QR hoặc chuyển đúng số tiền, giữ nguyên nội dung để SePay đối soát và tự cộng lượt.</p></div>}
         </Panel>
         <Panel title="Lịch sử nạp" subtitle={`Số dư hiện tại: ${creditBalance} lượt`}>
           <div className="field"><label>Tìm mã / trạng thái</label><input className="input" value={topupQuery} onChange={(event) => setTopupQuery(event.target.value)} placeholder="CTVxxxxxx" /></div>

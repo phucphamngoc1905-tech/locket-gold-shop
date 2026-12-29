@@ -44,7 +44,6 @@ CREATE TABLE IF NOT EXISTS users (
   provider TEXT NOT NULL DEFAULT 'local',
   firebase_uid TEXT,
   google_sub TEXT,
-  phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
   password_hash TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -97,7 +96,6 @@ CREATE TABLE IF NOT EXISTS packages (
 
 CREATE TABLE IF NOT EXISTS orders (
   order_code TEXT PRIMARY KEY,
-  payos_order_code BIGINT,
   user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   username TEXT NOT NULL,
   raw_input TEXT NOT NULL DEFAULT '',
@@ -132,7 +130,6 @@ CREATE INDEX IF NOT EXISTS idx_orders_collaborator_id ON orders(collaborator_id,
 
 CREATE TABLE IF NOT EXISTS collaborator_topups (
   order_code TEXT PRIMARY KEY,
-  payos_order_code BIGINT UNIQUE,
   collaborator_id TEXT NOT NULL REFERENCES admin_collaborators(id) ON DELETE CASCADE,
   credits INTEGER NOT NULL CHECK (credits > 0),
   amount INTEGER NOT NULL CHECK (amount > 0),
@@ -181,7 +178,6 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_expires_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_username ON orders(LOWER(username));
-CREATE INDEX IF NOT EXISTS idx_orders_payos_code ON orders(payos_order_code) WHERE payos_order_code IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS coupons (
@@ -260,9 +256,6 @@ export async function initDatabase() {
     supportZalo: '',
     googleClientId: config.googleClientId,
     webhookSecret: config.webhookSecret,
-    payosClientId: config.payos.clientId,
-    payosApiKey: config.payos.apiKey,
-    payosChecksumKey: config.payos.checksumKey,
     discordWebhookUrl: config.discordWebhookUrl || '',
     orderExpireMinutes: 60,
     warrantyNote: 'Bảo hành đầy đủ theo thời hạn gói. Hỗ trợ tải lại hồ sơ miễn phí khi đổi máy.',
