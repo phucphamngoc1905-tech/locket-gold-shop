@@ -486,7 +486,7 @@ function requireCollaborator(permission = '') {
   ];
 }
 
-function evaluateCoupon(coupon, originalAmount, platform = '') {
+function evaluateCoupon(coupon, originalAmount, platform = '', packageId = '') {
   if (!coupon || !coupon.active) {
     return { valid: false, reason: 'Mã giảm giá không tồn tại hoặc đã tạm tắt.' };
   }
@@ -501,6 +501,9 @@ function evaluateCoupon(coupon, originalAmount, platform = '') {
       valid: false,
       reason: `Mã giảm giá này chỉ áp dụng cho ${coupon.platform === 'ios' ? 'iOS' : 'Android'}.`,
     };
+  }
+  if (coupon.packageId && coupon.packageId !== packageId) {
+    return { valid: false, reason: 'Mã giảm giá chỉ áp dụng cho gói đã chọn trong cấu hình voucher.' };
   }
   if (originalAmount <= 0) {
     return { valid: false, reason: 'Mã giảm giá không áp dụng cho gói miễn phí.' };
@@ -707,7 +710,7 @@ app.post(
       return res.status(400).json({ valid: false, error: 'Gói không hợp lệ.' });
     }
     const coupon = await findCouponByCode(normCode);
-    const result = evaluateCoupon(coupon, Number(pkg.price || 0), platform);
+    const result = evaluateCoupon(coupon, Number(pkg.price || 0), platform, pkg.packageId);
     if (!result.valid) {
       return res.status(400).json({ valid: false, error: result.reason });
     }
@@ -1059,7 +1062,7 @@ app.post(
 
     if (String(couponCode || '').trim()) {
       const coupon = await findCouponByCode(couponCode);
-      const check = evaluateCoupon(coupon, originalAmount, normalizedOs);
+      const check = evaluateCoupon(coupon, originalAmount, normalizedOs, pkg.packageId);
       if (!check.valid) {
         return res.status(400).json({ error: check.reason });
       }
@@ -2407,7 +2410,12 @@ app.post(
     if (code.length < 3 || code.length > 24) {
       return res.status(400).json({ error: 'Mã giảm giá gồm 3–24 ký tự chữ, số, gạch ngang.' });
     }
-    const coupon = await upsertCoupon({ ...req.body, code });
+    const packageId = String(req.body?.packageId || '').trim();
+    const packages = await getRetailPackages();
+    if (!packageId || !packages.some((pkg) => pkg.packageId === packageId)) {
+      return res.status(400).json({ error: 'Vui lòng chọn đúng một gói áp dụng voucher.' });
+    }
+    const coupon = await upsertCoupon({ ...req.body, packageId, code });
     return res.status(201).json({ coupon });
   })
 );
@@ -2420,7 +2428,12 @@ app.put(
     if (!existing) {
       return res.status(404).json({ error: 'Không tìm thấy mã giảm giá.' });
     }
-    const coupon = await upsertCoupon({ ...existing, ...req.body, code: existing.code });
+    const packageId = String(req.body?.packageId ?? existing.packageId ?? '').trim();
+    const packages = await getRetailPackages();
+    if (packageId && !packages.some((pkg) => pkg.packageId === packageId)) {
+      return res.status(400).json({ error: 'Gói áp dụng voucher không tồn tại.' });
+    }
+    const coupon = await upsertCoupon({ ...existing, ...req.body, packageId, code: existing.code });
     return res.json({ coupon });
   })
 );

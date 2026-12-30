@@ -175,6 +175,7 @@ function mapCouponRow(row) {
     platform: ['ios', 'android'].includes(String(row.platform || '').toLowerCase())
       ? String(row.platform).toLowerCase()
       : 'all',
+    packageId: String(row.package_id || ''),
     value: Number(row.value || 0),
     maxDiscount:
       row.max_discount === null || row.max_discount === undefined ? null : Number(row.max_discount),
@@ -1144,6 +1145,7 @@ export async function upsertCoupon(coupon) {
     platform: ['ios', 'android'].includes(String(coupon.platform || '').toLowerCase())
       ? String(coupon.platform).toLowerCase()
       : 'all',
+    packageId: String(coupon.packageId || '').trim(),
     value: Math.max(0, Math.round(Number(coupon.value || 0))),
     maxDiscount:
       coupon.maxDiscount === null || coupon.maxDiscount === '' || coupon.maxDiscount === undefined
@@ -1162,11 +1164,12 @@ export async function upsertCoupon(coupon) {
 
   if (isDatabaseConfigured()) {
     const { rows } = await getPool().query(
-      `INSERT INTO coupons (code, type, platform, value, max_discount, min_amount, max_uses, used_count, expires_at, active, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      `INSERT INTO coupons (code, type, platform, package_id, value, max_discount, min_amount, max_uses, used_count, expires_at, active, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        ON CONFLICT (code) DO UPDATE SET
          type = EXCLUDED.type,
          platform = EXCLUDED.platform,
+         package_id = EXCLUDED.package_id,
          value = EXCLUDED.value,
          max_discount = EXCLUDED.max_discount,
          min_amount = EXCLUDED.min_amount,
@@ -1178,6 +1181,7 @@ export async function upsertCoupon(coupon) {
         normalized.code,
         normalized.type,
         normalized.platform,
+        normalized.packageId,
         normalized.value,
         normalized.maxDiscount,
         normalized.minAmount,

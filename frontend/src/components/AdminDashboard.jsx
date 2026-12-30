@@ -26,6 +26,7 @@ const EMPTY_COUPON = {
   code: '',
   type: 'fixed',
   platform: 'all',
+  packageId: '',
   value: 5000,
   maxDiscount: '',
   minAmount: 0,
@@ -968,6 +969,22 @@ export default function AdminDashboard({ mode = 'admin' }) {
                 <option value="android">Chỉ Android</option>
               </select>
             </div>
+            <div className="field">
+              <label>Chỉ áp dụng cho gói *</label>
+              <select
+                className="input"
+                required
+                value={couponForm.packageId || ''}
+                onChange={(e) => setCouponForm({ ...couponForm, packageId: e.target.value })}
+              >
+                <option value="" disabled>Chọn một gói duy nhất</option>
+                {packages.map((pkg) => (
+                  <option key={pkg.packageId} value={pkg.packageId}>
+                    {pkg.name}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <div className="field">
                 <label>Loại giảm</label>
@@ -1049,6 +1066,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
                   <tr>
                     <th>Mã</th>
                     <th>Thiết bị</th>
+                    <th>Gói</th>
                     <th>Mức giảm</th>
                     <th>Lượt dùng</th>
                     <th>Hạn</th>
@@ -1059,7 +1077,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
                 <tbody>
                   {coupons.length === 0 ? (
                     <tr>
-                      <td colSpan={7} style={{ textAlign: 'center', color: 'var(--muted)' }}>
+                      <td colSpan={8} style={{ textAlign: 'center', color: 'var(--muted)' }}>
                         Chưa có mã giảm giá nào.
                       </td>
                     </tr>
@@ -1070,6 +1088,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
                           <strong className="mono">{c.code}</strong>
                         </td>
                         <td>{c.platform === 'ios' ? 'iOS' : c.platform === 'android' ? 'Android' : 'iOS + Android'}</td>
+                        <td>{packages.find((pkg) => pkg.packageId === c.packageId)?.name || 'Mọi gói · mã cũ'}</td>
                         <td>
                           {c.type === 'percent' ? `${c.value}%` : formatVnd(c.value)}
                           {c.maxDiscount ? (
