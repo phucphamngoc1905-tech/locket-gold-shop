@@ -32,21 +32,21 @@ const MITM_APP_OPTIONS = [
 ];
 
 const TOPUP_PRICE_TIERS = [
-  ['1–9 lượt', 5000],
-  ['10–29 lượt', 4500],
-  ['30–49 lượt', 4000],
-  ['50–69 lượt', 3500],
-  ['70–99 lượt', 3000],
-  ['100 lượt trở lên', 2500],
+  ['1–9 lượt', 6000],
+  ['10–29 lượt', 5500],
+  ['30–49 lượt', 5000],
+  ['50–69 lượt', 4500],
+  ['70–99 lượt', 4000],
+  ['100 lượt trở lên', 3500],
 ];
 
 function topupUnitPrice(credits) {
-  if (credits >= 100) return 2500;
-  if (credits >= 70) return 3000;
-  if (credits >= 50) return 3500;
-  if (credits >= 30) return 4000;
-  if (credits >= 10) return 4500;
-  return 5000;
+  if (credits >= 100) return 3500;
+  if (credits >= 70) return 4000;
+  if (credits >= 50) return 4500;
+  if (credits >= 30) return 5000;
+  if (credits >= 10) return 5500;
+  return 6000;
 }
 
 const EMPTY_CUSTOMIZATION = {

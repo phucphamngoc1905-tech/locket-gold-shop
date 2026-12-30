@@ -1421,12 +1421,12 @@ function ctvCreditCost(pkg) {
 }
 
 function ctvTopupUnitPrice(credits) {
-  if (credits >= 100) return 2500;
-  if (credits >= 70) return 3000;
-  if (credits >= 50) return 3500;
-  if (credits >= 30) return 4000;
-  if (credits >= 10) return 4500;
-  return 5000;
+  if (credits >= 100) return 3500;
+  if (credits >= 70) return 4000;
+  if (credits >= 50) return 4500;
+  if (credits >= 30) return 5000;
+  if (credits >= 10) return 5500;
+  return 6000;
 }
 
 app.get(
