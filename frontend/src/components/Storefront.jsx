@@ -496,7 +496,7 @@ export default function Storefront({
     setCouponBusy(true);
     setCouponError('');
     try {
-      const res = await api.validateCoupon(couponInput.trim(), selectedPkg.packageId);
+      const res = await api.validateCoupon(couponInput.trim(), selectedPkg.packageId, os);
       setAppliedCoupon(res);
     } catch (err) {
       setAppliedCoupon(null);
@@ -1034,14 +1034,22 @@ export default function Storefront({
                     <button
                       type="button"
                       className={`os-btn ${os === 'ios' ? 'active' : ''}`}
-                      onClick={() => setOs('ios')}
+                      onClick={() => {
+                        setOs('ios');
+                        setAppliedCoupon(null);
+                        setCouponError('');
+                      }}
                     >
                       iOS (iPhone / iPad)
                     </button>
                     <button
                       type="button"
                       className={`os-btn ${os === 'android' ? 'active' : ''}`}
-                      onClick={() => setOs('android')}
+                      onClick={() => {
+                        setOs('android');
+                        setAppliedCoupon(null);
+                        setCouponError('');
+                      }}
                     >
                       Android (.apk)
                     </button>

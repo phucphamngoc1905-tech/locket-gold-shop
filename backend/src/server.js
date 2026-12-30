@@ -486,7 +486,7 @@ function requireCollaborator(permission = '') {
   ];
 }
 
-function evaluateCoupon(coupon, originalAmount) {
+function evaluateCoupon(coupon, originalAmount, platform = '') {
   if (!coupon || !coupon.active) {
     return { valid: false, reason: 'Mã giảm giá không tồn tại hoặc đã tạm tắt.' };
   }
@@ -495,6 +495,12 @@ function evaluateCoupon(coupon, originalAmount) {
   }
   if (coupon.maxUses !== null && coupon.maxUses !== undefined && coupon.usedCount >= coupon.maxUses) {
     return { valid: false, reason: 'Mã giảm giá đã hết lượt sử dụng.' };
+  }
+  if (coupon.platform && coupon.platform !== 'all' && coupon.platform !== platform) {
+    return {
+      valid: false,
+      reason: `Mã giảm giá này chỉ áp dụng cho ${coupon.platform === 'ios' ? 'iOS' : 'Android'}.`,
+    };
   }
   if (originalAmount <= 0) {
     return { valid: false, reason: 'Mã giảm giá không áp dụng cho gói miễn phí.' };
@@ -689,7 +695,8 @@ app.post(
   '/api/coupons/validate',
   lookupLimiter,
   asyncHandler(async (req, res) => {
-    const { code, packageId } = req.body || {};
+    const { code, packageId, os = 'ios' } = req.body || {};
+    const platform = os === 'android' ? 'android' : 'ios';
     const normCode = String(code || '').trim().toUpperCase();
     if (!normCode) {
       return res.status(400).json({ valid: false, error: 'Vui lòng nhập mã giảm giá.' });
@@ -700,7 +707,7 @@ app.post(
       return res.status(400).json({ valid: false, error: 'Gói không hợp lệ.' });
     }
     const coupon = await findCouponByCode(normCode);
-    const result = evaluateCoupon(coupon, Number(pkg.price || 0));
+    const result = evaluateCoupon(coupon, Number(pkg.price || 0), platform);
     if (!result.valid) {
       return res.status(400).json({ valid: false, error: result.reason });
     }
@@ -1025,6 +1032,7 @@ app.post(
     }
 
     const originalAmount = Number(pkg.price || 0);
+    const normalizedOs = os === 'android' ? 'android' : 'ios';
 
     // Trial is limited per Locket username, while other packages remain available after trial.
     if (pkg.packageId === 'trial' && await hasUsedFreeTrial({ username })) {
@@ -1051,7 +1059,7 @@ app.post(
 
     if (String(couponCode || '').trim()) {
       const coupon = await findCouponByCode(couponCode);
-      const check = evaluateCoupon(coupon, originalAmount);
+      const check = evaluateCoupon(coupon, originalAmount, normalizedOs);
       if (!check.valid) {
         return res.status(400).json({ error: check.reason });
       }
@@ -1064,7 +1072,6 @@ app.post(
       finalAmount = check.finalAmount;
     }
 
-    const normalizedOs = os === 'android' ? 'android' : 'ios';
     const normalizedMitmApps =
       normalizedOs === 'ios'
         ? Array.from(

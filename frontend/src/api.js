@@ -41,10 +41,10 @@ export const api = {
     }),
   checkLocketProfile: (input) =>
     request(`/api/locket/check?input=${encodeURIComponent(input)}`),
-  validateCoupon: (code, packageId) =>
+  validateCoupon: (code, packageId, os = 'ios') =>
     request('/api/coupons/validate', {
       method: 'POST',
-      body: JSON.stringify({ code, packageId }),
+      body: JSON.stringify({ code, packageId, os }),
     }),
   register: (payload) =>
     request('/api/auth/register', {

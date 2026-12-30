@@ -25,6 +25,7 @@ import { api, formatVnd } from '../api';
 const EMPTY_COUPON = {
   code: '',
   type: 'fixed',
+  platform: 'all',
   value: 5000,
   maxDiscount: '',
   minAmount: 0,
@@ -955,6 +956,18 @@ export default function AdminDashboard({ mode = 'admin' }) {
                 }
               />
             </div>
+            <div className="field">
+              <label>Áp dụng cho thiết bị</label>
+              <select
+                className="input"
+                value={couponForm.platform || 'all'}
+                onChange={(e) => setCouponForm({ ...couponForm, platform: e.target.value })}
+              >
+                <option value="all">iOS và Android</option>
+                <option value="ios">Chỉ iOS</option>
+                <option value="android">Chỉ Android</option>
+              </select>
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <div className="field">
                 <label>Loại giảm</label>
@@ -1035,6 +1048,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
                 <thead>
                   <tr>
                     <th>Mã</th>
+                    <th>Thiết bị</th>
                     <th>Mức giảm</th>
                     <th>Lượt dùng</th>
                     <th>Hạn</th>
@@ -1045,7 +1059,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
                 <tbody>
                   {coupons.length === 0 ? (
                     <tr>
-                      <td colSpan={6} style={{ textAlign: 'center', color: 'var(--muted)' }}>
+                      <td colSpan={7} style={{ textAlign: 'center', color: 'var(--muted)' }}>
                         Chưa có mã giảm giá nào.
                       </td>
                     </tr>
@@ -1055,6 +1069,7 @@ export default function AdminDashboard({ mode = 'admin' }) {
                         <td>
                           <strong className="mono">{c.code}</strong>
                         </td>
+                        <td>{c.platform === 'ios' ? 'iOS' : c.platform === 'android' ? 'Android' : 'iOS + Android'}</td>
                         <td>
                           {c.type === 'percent' ? `${c.value}%` : formatVnd(c.value)}
                           {c.maxDiscount ? (
