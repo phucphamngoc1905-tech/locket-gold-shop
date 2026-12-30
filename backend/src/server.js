@@ -549,14 +549,60 @@ function summarizePayload(body) {
   return { truncated: true, preview: text.slice(0, 1500) };
 }
 
+const adminAlertQueues = new Map();
+
+function startAdminAlertQueue(webhookUrl, queue) {
+  if (queue.running) return;
+  queue.running = true;
+  void (async () => {
+    try {
+      while (queue.items.length) {
+        const waitMs = queue.blockedUntil - Date.now();
+        if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+
+        const item = queue.items.shift();
+        const result = await sendAdminAlert({ webhookUrl, ...item.payload });
+        if (!result.ok && result.status === 429) {
+          queue.blockedUntil = Date.now() + Math.max(result.retryAfterMs || 0, 1000);
+          if (result.retryAfterMs > 0 && item.retries < 1) {
+            item.retries += 1;
+            queue.items.unshift(item);
+            console.warn(`[DISCORD_ALERT] Rate limited; queued one retry after ${Math.ceil(result.retryAfterMs / 1000)} seconds.`);
+            continue;
+          }
+          console.error(`[DISCORD_ALERT] Notification rate limited: ${result.error || 'HTTP 429'}`);
+          continue;
+        }
+        if (!result.ok) {
+          console.error(`[DISCORD_ALERT] Notification failed: ${result.status || 'network'} ${result.error || ''}`);
+        } else if (result.remaining === 0 && result.resetAfterMs > 0) {
+          queue.blockedUntil = Date.now() + result.resetAfterMs;
+        }
+      }
+    } catch (err) {
+      console.error(`[DISCORD_ALERT] Queue error: ${err?.message || 'unknown error'}`);
+    } finally {
+      queue.running = false;
+      if (queue.items.length) startAdminAlertQueue(webhookUrl, queue);
+      else if (Date.now() >= queue.blockedUntil) adminAlertQueues.delete(webhookUrl);
+    }
+  })();
+}
+
 function notifyAdminAsync(settings, payload) {
   const url = settings?.discordWebhookUrl || config.discordWebhookUrl || '';
   if (!url) return;
-  sendAdminAlert({ webhookUrl: url, ...payload }).then((result) => {
-    if (!result?.ok) console.error(`[DISCORD_ALERT] Webhook rejected notification: ${result?.status || 'network'} ${result?.error || ''}`);
-  }).catch((err) => {
-    console.error(`[DISCORD_ALERT] Could not send notification: ${err?.message || 'unknown error'}`);
-  });
+  let queue = adminAlertQueues.get(url);
+  if (!queue) {
+    queue = { items: [], running: false, blockedUntil: 0 };
+    adminAlertQueues.set(url, queue);
+  }
+  if (queue.items.length >= 100) {
+    console.error('[DISCORD_ALERT] Queue full; new notification was dropped.');
+    return;
+  }
+  queue.items.push({ payload, retries: 0 });
+  startAdminAlertQueue(url, queue);
 }
 
 let lastUpstreamLowBalanceAlertAt = 0;
@@ -2444,6 +2490,8 @@ app.put(
   })
 );
 
+const adminTestAlertBlockedUntil = new Map();
+
 app.post(
   '/api/admin/settings/test-alert',
   requireAdmin,
@@ -2453,6 +2501,11 @@ app.post(
     if (!webhookUrl) {
       return res.status(400).json({ error: 'Vui lòng nhập Discord/Webhook URL trước.' });
     }
+    const blockedUntil = adminTestAlertBlockedUntil.get(webhookUrl) || 0;
+    if (blockedUntil > Date.now()) {
+      const retryAfterSeconds = Math.ceil((blockedUntil - Date.now()) / 1000);
+      return res.status(429).json({ error: `Webhook đang bị giới hạn; thử lại sau ${retryAfterSeconds} giây.` });
+    }
     const result = await sendAdminAlert({
       webhookUrl,
       title: '🔔 Kiểm tra thông báo Locket Gold Store',
@@ -2460,9 +2513,13 @@ app.post(
       description: 'Kết nối webhook thông báo thành công! Bạn sẽ nhận cảnh báo đơn mới và lỗi kích hoạt tại đây.',
     });
     if (!result.ok) {
+      if (result.status === 429 && result.retryAfterMs > 0) {
+        adminTestAlertBlockedUntil.set(webhookUrl, Date.now() + result.retryAfterMs);
+      }
       const status = result.status ? `HTTP ${result.status}: ` : '';
       return res.status(502).json({ error: `Gửi thông báo thử thất bại. ${status}${result.error || 'Kiểm tra lại URL webhook.'}` });
     }
+    adminTestAlertBlockedUntil.delete(webhookUrl);
     return res.json({ ok: true, status: result.status });
   })
 );
